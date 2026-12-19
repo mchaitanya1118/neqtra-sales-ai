@@ -7,13 +7,14 @@ import {
   Workflow,
   Target,
   CalendarClock,
-  BellRing,
+  CalendarCheck,
   Plug,
   AppWindow,
   Mail,
   KeyRound,
   Wallet,
   Settings,
+  Smartphone,
   HelpCircle,
   Shield,
   ChevronLeft,
@@ -26,7 +27,6 @@ import {
   Check,
   Plus,
   Search,
-  Bell,
   LogOut,
   Menu,
   X,
@@ -35,29 +35,47 @@ import {
   Users,
   BookOpen,
 } from 'lucide-react';
-import { useAuthStore } from '../store/auth';
+import { useMutation } from '@tanstack/react-query';
+import type { AuthUserDTO } from '@neqtra/types';
 import { api } from '../lib/api';
+import { useAuthStore } from '../store/auth';
+import { useToastStore } from '../store/toast';
+import { PhoneTabBar } from './PhoneTabBar';
+import { useFreshProfile, useLogout } from '../hooks/useSession';
+import { useAppRuntime } from '../hooks/useAppRuntime';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
+import { NotificationBell } from '../components/ui/NotificationBell';
 import { CommandPalette } from '../components/ui/CommandPalette';
 import { SetupChecklistWidget } from '../components/onboarding/SetupChecklistWidget';
 import { Badge } from '../components/ui/Primitives';
+import { Modal } from '../components/ui/Modal';
+import { Button } from '../components/ui/Button';
+import { Input } from '../components/ui/Input';
+import { ImpersonationBanner } from '../components/admin/ImpersonationBanner';
+import { TrialStatusModal } from '../components/billing/TrialStatusModal';
+import { ThemeTokenScope } from '../components/experience/ThemeTokenProvider';
 
 export function AppShell() {
   const navigate = useNavigate();
   const location = useLocation();
   const {
     user,
-    refreshToken,
     activeOrgId,
     activeWorkspaceId,
+    overrideOrg,
+    setUser,
     setActiveOrg,
     setActiveWorkspace,
-    clearSession,
+    setOverrideOrg,
   } = useAuthStore();
 
-  const isLeadsSectionActive = ['/app/leads', '/app/pipeline', '/app/contacts', '/app/meetings'].some(
-    (p) => location.pathname.startsWith(p)
-  );
+  const isLeadsSectionActive = [
+    '/app/leads',
+    '/app/pipeline',
+    '/app/contacts',
+    '/app/meetings',
+    '/app/follow-ups',
+  ].some((p) => location.pathname.startsWith(p));
   const isIntegrationsSectionActive = [
     '/app/integrations',
     '/app/mailboxes',
@@ -68,8 +86,13 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
-  const [notifOpen, setNotifOpen] = useState(false);
   const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [createWsOpen, setCreateWsOpen] = useState(false);
+  const [newWsName, setNewWsName] = useState('');
+  const [newWsTz, setNewWsTz] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const [dismissedAnnouncementIds, setDismissedAnnouncementIds] = useState<string[]>([]);
+  const pushToast = useToastStore((s) => s.push);
   const [helpOpen, setHelpOpen] = useState(false);
   const [leadsOpen, setLeadsOpen] = useState(isLeadsSectionActive);
   const [integrationsOpen, setIntegrationsOpen] = useState(isIntegrationsSectionActive);
@@ -81,8 +104,10 @@ export function AppShell() {
 
   const wsMenuRef = useRef<HTMLDivElement>(null);
   const helpRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
   useRealtimeEvents();
+  useFreshProfile();
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -93,7 +118,7 @@ export function AppShell() {
       if (e.key === 'Escape') {
         setWsMenuOpen(false);
         setHelpOpen(false);
-        setNotifOpen(false);
+        setUserMenuOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -108,24 +133,75 @@ export function AppShell() {
       if (helpRef.current && !helpRef.current.contains(e.target as Node)) {
         setHelpOpen(false);
       }
+      if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
+        setUserMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onMouseDown);
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, []);
 
   const activeOrg =
-    user?.organizations.find((o) => o.id === activeOrgId) ?? user?.organizations[0];
+    overrideOrg ??
+    user?.organizations.find((o) => o.id === activeOrgId) ??
+    user?.organizations[0];
   const activeWorkspace = activeOrg?.workspaces.find((w) => w.id === activeWorkspaceId) ?? null;
 
-  const handleLogout = async () => {
-    try {
-      await api.post('/auth/logout', { refreshToken });
-    } catch {
-      // ignore network error on logout
-    }
-    clearSession();
-    navigate('/login');
-  };
+  const runtimeQuery = useAppRuntime();
+
+  const runtimeFlags = runtimeQuery.data?.flags ?? {};
+  const runtimeOrg = runtimeQuery.data?.organization;
+  const effectiveExperience = runtimeQuery.data?.effectiveExperience;
+  const navCfgByRoute = new Map(
+    (effectiveExperience?.appExperience.navigation ?? []).map((n) => [n.route, n])
+  );
+  const navLabel = (route: string, fallback: string) =>
+    navCfgByRoute.get(route as never)?.label ?? fallback;
+  const navVisible = (route: string) => navCfgByRoute.get(route as never)?.visible !== false;
+  const checklistVisible = effectiveExperience?.appExperience.onboarding.checklistVisible !== false;
+  const visibleAnnouncements = (effectiveExperience?.announcements ?? []).filter(
+    (a) => !dismissedAnnouncementIds.includes(a.id)
+  );
+
+  const createWorkspaceMutation = useMutation({
+    mutationFn: () =>
+      api.post<{ id: string; name: string }>('/workspaces', {
+        name: newWsName.trim(),
+        timezone: newWsTz.trim() || 'UTC',
+      }),
+    onSuccess: async (ws) => {
+      const profile = await api.get<{ user: AuthUserDTO }>('/auth/me');
+      if (profile?.user) setUser(profile.user);
+      setActiveWorkspace(ws.id);
+      setNewWsName('');
+      setCreateWsOpen(false);
+      pushToast({ title: `Workspace "${ws.name}" created`, variant: 'success' });
+    },
+    onError: () => {
+      pushToast({ title: 'Could not create workspace', variant: 'error' });
+    },
+  });
+  const aiAgentsEnabled = runtimeFlags.ai_agents_enabled?.enabled !== false;
+  const workflowsEnabled = runtimeFlags.workflows_enabled?.enabled !== false;
+  const billingEnabled = runtimeFlags.billing_enabled?.enabled !== false;
+  const apiKeysEnabled = runtimeFlags.api_keys_enabled?.enabled !== false;
+  const maintenanceMode = Boolean(runtimeFlags.maintenance_mode?.enabled);
+  const platformBanner = runtimeFlags.platform_banner?.enabled
+    ? runtimeFlags.platform_banner.description
+    : null;
+  const isSuspended = runtimeOrg?.status === 'SUSPENDED';
+
+  const isDisabledRoute =
+    (!aiAgentsEnabled &&
+      (location.pathname.startsWith('/app/agents') ||
+        location.pathname.startsWith('/app/knowledge'))) ||
+    (!workflowsEnabled &&
+      (location.pathname.startsWith('/app/automations') ||
+        location.pathname.startsWith('/app/follow-ups'))) ||
+    (!billingEnabled && location.pathname.startsWith('/app/billing')) ||
+    (!apiKeysEnabled && location.pathname.startsWith('/app/api-keys'));
+
+  const handleLogout = useLogout();
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `flex items-center ${
@@ -247,7 +323,7 @@ export function AppShell() {
               onClick={() => {
                 setWsMenuOpen(false);
                 setMobileMenuOpen(false);
-                navigate('/app/settings');
+                setCreateWsOpen(true);
               }}
               className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-medium text-[#6B7280] hover:text-[#111827] hover:bg-[#F8F9FB] transition-colors"
             >
@@ -261,66 +337,74 @@ export function AppShell() {
       {/* Main Scrollable Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-3.5 space-y-1">
         {/* Setup Checklist Card */}
-        {!collapsed && (
+        {!collapsed && checklistVisible && (
           <div className="mb-3">
             <SetupChecklistWidget onNavigate={() => setMobileMenuOpen(false)} />
           </div>
         )}
 
         {/* Primary Items */}
-        <NavLink
-          to="/app"
-          end
-          onClick={() => setMobileMenuOpen(false)}
-          className={navLinkClass}
-          title={collapsed ? 'Dashboard' : undefined}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <LayoutGrid className="h-4 w-4 text-[#374151] shrink-0" />
-            {!collapsed && <span className="truncate">Dashboard</span>}
-          </span>
-        </NavLink>
-
-        <NavLink
-          to="/app/agents"
-          onClick={() => setMobileMenuOpen(false)}
-          className={navLinkClass}
-          title={collapsed ? 'All inbox agents' : undefined}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <UserCog className="h-4 w-4 text-[#374151] shrink-0" />
-            {!collapsed && <span className="truncate">All inbox agents</span>}
-          </span>
-        </NavLink>
-
-        <NavLink
-          to="/app/inbox"
-          onClick={() => setMobileMenuOpen(false)}
-          className={navLinkClass}
-          title={collapsed ? 'Unified Inbox' : undefined}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <Inbox className="h-4 w-4 text-[#374151] shrink-0" />
-            {!collapsed && <span className="truncate">Unified Inbox</span>}
-          </span>
-        </NavLink>
-
-        <NavLink
-          to="/app/automations"
-          onClick={() => setMobileMenuOpen(false)}
-          className={navLinkClass}
-          title={collapsed ? 'Workflows' : undefined}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <Workflow className="h-4 w-4 text-[#374151] shrink-0" />
-            {!collapsed && <span className="truncate">Workflows</span>}
-          </span>
-          {!collapsed && (
-            <span className="rounded-full bg-[#111827] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-white uppercase shrink-0">
-              NEW
+        {navVisible('/app') && (
+          <NavLink
+            to="/app"
+            end
+            onClick={() => setMobileMenuOpen(false)}
+            className={navLinkClass}
+            title={collapsed ? navLabel('/app', 'Dashboard') : undefined}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <LayoutGrid className="h-4 w-4 text-[#374151] shrink-0" />
+              {!collapsed && <span className="truncate">{navLabel('/app', 'Dashboard')}</span>}
             </span>
-          )}
-        </NavLink>
+          </NavLink>
+        )}
+
+        {aiAgentsEnabled && navVisible('/app/agents') && (
+          <NavLink
+            to="/app/agents"
+            onClick={() => setMobileMenuOpen(false)}
+            className={navLinkClass}
+            title={collapsed ? navLabel('/app/agents', 'All inbox agents') : undefined}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <UserCog className="h-4 w-4 text-[#374151] shrink-0" />
+              {!collapsed && <span className="truncate">{navLabel('/app/agents', 'All inbox agents')}</span>}
+            </span>
+          </NavLink>
+        )}
+
+        {navVisible('/app/inbox') && (
+          <NavLink
+            to="/app/inbox"
+            onClick={() => setMobileMenuOpen(false)}
+            className={navLinkClass}
+            title={collapsed ? navLabel('/app/inbox', 'Unified Inbox') : undefined}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Inbox className="h-4 w-4 text-[#374151] shrink-0" />
+              {!collapsed && <span className="truncate">{navLabel('/app/inbox', 'Unified Inbox')}</span>}
+            </span>
+          </NavLink>
+        )}
+
+        {workflowsEnabled && navVisible('/app/automations') && (
+          <NavLink
+            to="/app/automations"
+            onClick={() => setMobileMenuOpen(false)}
+            className={navLinkClass}
+            title={collapsed ? navLabel('/app/automations', 'Workflows') : undefined}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Workflow className="h-4 w-4 text-[#374151] shrink-0" />
+              {!collapsed && <span className="truncate">{navLabel('/app/automations', 'Workflows')}</span>}
+            </span>
+            {!collapsed && (navCfgByRoute.get('/app/automations')?.badge ?? 'NEW') && (
+              <span className="rounded-full bg-[#111827] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-white uppercase shrink-0">
+                {navCfgByRoute.get('/app/automations')?.badge ?? 'NEW'}
+              </span>
+            )}
+          </NavLink>
+        )}
 
         {/* Leads Expandable Group */}
         <div className="pt-0.5">
@@ -387,7 +471,7 @@ export function AppShell() {
                 </span>
               </NavLink>
               <NavLink
-                to="/app/automations"
+                to="/app/follow-ups"
                 onClick={() => setMobileMenuOpen(false)}
                 className={subLinkClass}
               >
@@ -402,8 +486,8 @@ export function AppShell() {
                 className={subLinkClass}
               >
                 <span className="flex items-center gap-2.5 truncate">
-                  <BellRing className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
-                  Meeting reminders
+                  <CalendarCheck className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
+                  Bookings
                 </span>
               </NavLink>
             </div>
@@ -465,29 +549,33 @@ export function AppShell() {
                   Mailboxes
                 </span>
               </NavLink>
-              <NavLink
-                to="/app/knowledge"
-                onClick={() => setMobileMenuOpen(false)}
-                className={subLinkClass}
-              >
-                <span className="flex items-center gap-2.5 truncate">
-                  <BookOpen className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
-                  Knowledge Base
-                </span>
-              </NavLink>
-              <NavLink
-                to="/app/api-keys"
-                onClick={() => setMobileMenuOpen(false)}
-                className={subLinkClass}
-              >
-                <span className="flex items-center gap-2.5 truncate">
-                  <KeyRound className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
-                  MCP &amp; API
-                </span>
-                <span className="rounded-full bg-[#111827] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-white uppercase shrink-0">
-                  NEW
-                </span>
-              </NavLink>
+              {aiAgentsEnabled && (
+                <NavLink
+                  to="/app/knowledge"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={subLinkClass}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <BookOpen className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
+                    Knowledge Base
+                  </span>
+                </NavLink>
+              )}
+              {apiKeysEnabled && (
+                <NavLink
+                  to="/app/api-keys"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={subLinkClass}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <KeyRound className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
+                    MCP &amp; API
+                  </span>
+                  <span className="rounded-full bg-[#111827] px-2 py-0.5 text-[10px] font-semibold tracking-wider text-white uppercase shrink-0">
+                    NEW
+                  </span>
+                </NavLink>
+              )}
             </div>
           )}
         </div>
@@ -534,17 +622,19 @@ export function AppShell() {
 
       {/* Bottom Footer Section */}
       <div className="border-t border-[#EFEFF2] px-3 py-2.5 space-y-0.5 shrink-0">
-        <NavLink
-          to="/app/billing"
-          onClick={() => setMobileMenuOpen(false)}
-          className={navLinkClass}
-          title={collapsed ? 'Billing' : undefined}
-        >
-          <span className="flex items-center gap-2.5 min-w-0">
-            <Wallet className="h-4 w-4 text-[#374151] shrink-0" />
-            {!collapsed && <span className="truncate">Billing</span>}
-          </span>
-        </NavLink>
+        {billingEnabled && (
+          <NavLink
+            to="/app/billing"
+            onClick={() => setMobileMenuOpen(false)}
+            className={navLinkClass}
+            title={collapsed ? 'Billing' : undefined}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Wallet className="h-4 w-4 text-[#374151] shrink-0" />
+              {!collapsed && <span className="truncate">Billing</span>}
+            </span>
+          </NavLink>
+        )}
 
         <NavLink
           to="/app/settings"
@@ -555,6 +645,18 @@ export function AppShell() {
           <span className="flex items-center gap-2.5 min-w-0">
             <Settings className="h-4 w-4 text-[#374151] shrink-0" />
             {!collapsed && <span className="truncate">Settings</span>}
+          </span>
+        </NavLink>
+
+        <NavLink
+          to="/app/phone"
+          onClick={() => setMobileMenuOpen(false)}
+          className={navLinkClass}
+          title={collapsed ? 'Phone app' : undefined}
+        >
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Smartphone className="h-4 w-4 text-[#374151] shrink-0" />
+            {!collapsed && <span className="truncate">Phone app</span>}
           </span>
         </NavLink>
 
@@ -576,7 +678,7 @@ export function AppShell() {
           </button>
 
           {helpOpen && (
-            <div className="absolute left-full bottom-0 ml-2 w-56 rounded-xl border border-[#E5E7EB] bg-white shadow-[0_12px_32px_rgba(16,24,40,0.12)] py-1.5 z-50">
+            <div className="absolute left-0 bottom-full mb-2 lg:left-full lg:bottom-0 lg:mb-0 lg:ml-2 w-56 rounded-xl border border-[#E5E7EB] bg-white shadow-[0_12px_32px_rgba(16,24,40,0.12)] py-1.5 z-50">
               <button
                 type="button"
                 onClick={() => {
@@ -612,14 +714,25 @@ export function AppShell() {
 
       {/* Brand Footer + Sign Out */}
       <div className="border-t border-[#EFEFF2] px-3.5 py-3 flex items-center justify-between gap-2 shrink-0">
-        <Link to="/app" className="flex items-center gap-2 min-w-0">
-          <div className="h-6 w-6 rounded-md bg-[#111827] flex items-center justify-center text-white font-display font-bold text-[11px] shrink-0">
-            N
-          </div>
-          {!collapsed && (
-            <span className="font-display font-bold text-sm tracking-tight text-[#111827] truncate">
-              Neqtra <span className="text-[#10B981]">AI</span>
-            </span>
+        <Link to="/app" className="flex items-center min-w-0">
+          {effectiveExperience?.brandTokens.lightLogoUrl ? (
+            <img
+              src={effectiveExperience.brandTokens.lightLogoUrl}
+              alt={effectiveExperience.brandTokens.brandName}
+              className="h-6 w-auto max-w-full object-contain"
+            />
+          ) : collapsed ? (
+            <img
+              src="/neqtra-mark.png"
+              alt="Neqtra AI"
+              className="h-6 w-auto object-contain shrink-0"
+            />
+          ) : (
+            <img
+              src="/neqtra-logo.png"
+              alt="Neqtra AI"
+              className="h-6 w-auto object-contain"
+            />
           )}
         </Link>
         {!collapsed && (
@@ -637,8 +750,15 @@ export function AppShell() {
     </div>
   );
 
+  const isInboxRoute = location.pathname.startsWith('/app/inbox');
+
   return (
-    <div className="min-h-screen flex bg-[#F8F9FB]">
+    <ThemeTokenScope
+      tokens={effectiveExperience?.brandTokens}
+      className={`${
+        isInboxRoute ? 'h-[100dvh] overflow-hidden' : 'min-h-screen'
+      } flex bg-[#F8F9FB]`}
+    >
       {/* Desktop Sidebar */}
       <aside
         className={`hidden lg:flex flex-col sticky top-0 h-screen bg-[#FAFAFA] border-r border-[#E5E7EB] shrink-0 transition-all duration-200 z-30 ${
@@ -666,10 +786,22 @@ export function AppShell() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0">
         {/* Top Utility Bar */}
-        <header className="h-14 bg-white border-b border-[#E5E7EB] px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="h-14 shrink-0 bg-white border-b border-[#E5E7EB] px-4 lg:px-6 flex items-center justify-between gap-3 sticky top-0 z-30">
+          {/* Centered mobile logo */}
+          <Link
+            to="/app"
+            className="lg:hidden absolute left-1/2 -translate-x-1/2 inline-flex items-center"
+          >
+            <img
+              src="/neqtra-logo.png"
+              alt="Neqtra AI"
+              className="h-5 w-auto object-contain"
+            />
+          </Link>
+
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               onClick={() => setMobileMenuOpen(true)}
               className="lg:hidden p-1.5 rounded-md text-[#4B5563] hover:bg-[#F1F3F6]"
@@ -703,6 +835,30 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2.5">
+            {billingEnabled && runtimeOrg && (
+              <Link
+                to="/app/billing"
+                className="hidden md:inline-flex items-center gap-2 h-8 px-3 rounded-lg border border-[#E5E7EB] bg-[#F8F9FB] hover:border-[#D1D5DB] text-xs font-medium text-[#111827] transition-colors"
+                title="View plan & credits"
+              >
+                <span className="font-semibold">{runtimeOrg.planName ?? 'Trial Plan'}</span>
+                <span className="text-[#D1D5DB]">|</span>
+                <span className="tabular-nums text-[#059669] font-semibold">
+                  {runtimeOrg.creditsRemaining ?? 0} credits
+                </span>
+              </Link>
+            )}
+
+            {user?.isPlatformAdmin && (
+              <Link
+                to="/admin"
+                className="hidden sm:inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#111827] text-white text-xs font-medium hover:bg-[#1F2937] transition-colors"
+              >
+                <Shield className="h-3.5 w-3.5 text-[#10B981]" />
+                <span>Admin</span>
+              </Link>
+            )}
+
             <button
               onClick={() => setCmdOpen(true)}
               className="hidden sm:flex items-center gap-2 h-8 px-3 rounded-lg bg-[#F8F9FB] border border-[#E5E7EB] text-xs text-[#6B7280] hover:border-[#D1D5DB] transition-colors"
@@ -714,59 +870,230 @@ export function AppShell() {
               </kbd>
             </button>
 
-            <div className="relative">
+            <NotificationBell />
+
+            {/* User Profile Dropdown */}
+            <div ref={userMenuRef} className="relative pl-2 border-l border-[#E5E7EB]">
               <button
-                onClick={() => setNotifOpen((v) => !v)}
-                className="h-8 w-8 rounded-lg border border-[#E5E7EB] bg-white flex items-center justify-center text-[#4B5563] hover:bg-[#F8F9FB]"
-                aria-label="Notifications"
+                type="button"
+                onClick={() => setUserMenuOpen((v) => !v)}
+                className="flex items-center gap-2 rounded-full py-1 px-1.5 hover:bg-[#F1F3F6] transition-colors"
+                aria-label="User menu"
               >
-                <Bell className="h-4 w-4" />
+                <div className="h-7 w-7 rounded-full bg-[#111827] text-white text-xs font-semibold flex items-center justify-center">
+                  {user?.fullName?.charAt(0).toUpperCase() ?? 'U'}
+                </div>
+                <span className="hidden md:inline text-xs font-medium text-[#111827] max-w-[120px] truncate">
+                  {user?.fullName}
+                </span>
+                <ChevronDown className="h-3.5 w-3.5 text-[#6B7280] hidden md:inline" />
               </button>
-              {notifOpen && (
-                <div className="absolute right-0 mt-2 w-72 bg-white border border-[#E5E7EB] rounded-xl shadow-elevated p-4 z-40">
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-semibold text-[#111827]">Notifications</span>
-                    <Link
-                      to="/app/notifications"
-                      onClick={() => setNotifOpen(false)}
-                      className="text-[11px] text-[#2563EB] hover:underline"
-                    >
-                      View all
-                    </Link>
+
+              {userMenuOpen && (
+                <div className="absolute right-0 mt-2 w-56 bg-white border border-[#E5E7EB] rounded-2xl shadow-elevated py-1.5 z-50 animate-scale-in">
+                  <div className="px-3.5 py-2 border-b border-[#F1F3F6]">
+                    <p className="text-xs font-semibold text-[#111827] truncate">{user?.fullName}</p>
+                    <p className="text-[11px] text-[#6B7280] truncate">{user?.email}</p>
                   </div>
-                  <p className="text-xs text-[#6B7280] py-4 text-center">
-                    No unread notifications in this workspace.
-                  </p>
+                  <Link
+                    to="/app/settings"
+                    onClick={() => setUserMenuOpen(false)}
+                    className="block px-3.5 py-2 text-xs text-[#111827] hover:bg-[#F1F3F6]"
+                  >
+                    Settings
+                  </Link>
+                  {billingEnabled && (
+                    <Link
+                      to="/app/billing"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="block px-3.5 py-2 text-xs text-[#111827] hover:bg-[#F1F3F6]"
+                    >
+                      Billing &amp; Credits
+                    </Link>
+                  )}
+                  {user?.isPlatformAdmin && (
+                    <Link
+                      to="/admin"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="block px-3.5 py-2 text-xs text-[#059669] font-medium hover:bg-[#F1F3F6]"
+                    >
+                      Super Admin Console
+                    </Link>
+                  )}
+                  <div className="my-1 border-t border-[#F1F3F6]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      handleLogout();
+                    }}
+                    className="w-full text-left px-3.5 py-2 text-xs text-[#EF4444] hover:bg-rose-50"
+                  >
+                    Log out
+                  </button>
                 </div>
               )}
             </div>
-
-            <Link
-              to="/app/settings"
-              className="flex items-center gap-2 pl-2 border-l border-[#E5E7EB]"
-            >
-              <div className="h-7 w-7 rounded-full bg-[#111827] text-white text-xs font-semibold flex items-center justify-center">
-                {user?.fullName?.charAt(0).toUpperCase() ?? 'U'}
-              </div>
-              <span className="hidden md:inline text-xs font-medium text-[#111827] max-w-[120px] truncate">
-                {user?.fullName}
-              </span>
-            </Link>
           </div>
         </header>
 
-        <main
-          className={
-            location.pathname.startsWith('/app/inbox')
-              ? 'flex-1 w-full overflow-hidden'
-              : 'flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto'
-          }
-        >
-          <Outlet />
-        </main>
+        <ImpersonationBanner />
+        {overrideOrg && (
+          <div className="bg-[#111827] text-white px-4 lg:px-6 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Admin Override Mode:</strong> Inspecting tenant{' '}
+              <span className="font-mono text-[#10B981]">{overrideOrg.name}</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOverrideOrg(null)}
+                className="underline text-[#D1D5DB] hover:text-white"
+              >
+                Reset to my org
+              </button>
+              <Link
+                to="/admin/organizations"
+                onClick={() => setOverrideOrg(null)}
+                className="px-2.5 py-1 rounded bg-white text-[#111827] font-semibold"
+              >
+                Back to Admin
+              </Link>
+            </div>
+          </div>
+        )}
+
+        {platformBanner && (
+          <div className="bg-[#EFF6FF] border-b border-[#BFDBFE] text-[#1E40AF] px-4 lg:px-6 py-2 text-xs font-medium">
+            {platformBanner}
+          </div>
+        )}
+
+        {visibleAnnouncements.map((ann) => (
+          <div
+            key={ann.id}
+            className={`border-b px-4 lg:px-6 py-2 text-xs flex items-center justify-between gap-3 ${
+              ann.variant === 'maintenance'
+                ? 'bg-rose-50 border-rose-200 text-rose-900'
+                : ann.variant === 'warning'
+                  ? 'bg-amber-50 border-amber-200 text-amber-900'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-semibold shrink-0">{ann.title}:</span>
+              <span className="truncate">{ann.message}</span>
+              {ann.ctaLabel && ann.ctaPath && (
+                <Link to={ann.ctaPath} className="font-semibold underline shrink-0">
+                  {ann.ctaLabel}
+                </Link>
+              )}
+            </div>
+            {ann.dismissible && (
+              <button
+                type="button"
+                onClick={() => setDismissedAnnouncementIds((prev) => [...prev, ann.id])}
+                className="text-[11px] opacity-70 hover:opacity-100 shrink-0"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        ))}
+
+        {(isSuspended || maintenanceMode) && !user?.isPlatformAdmin ? (
+          <main className="flex-1 flex items-center justify-center p-6">
+            <div className="max-w-md w-full bg-white border border-[#E5E7EB] rounded-2xl p-6 text-center space-y-3 shadow-card">
+              <div className="h-10 w-10 rounded-xl bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+                <Shield className="h-5 w-5" />
+              </div>
+              <h2 className="text-base font-display font-bold text-[#111827]">
+                {isSuspended ? 'Workspace Suspended' : 'Scheduled Maintenance'}
+              </h2>
+              <p className="text-xs text-[#6B7280] leading-relaxed">
+                {isSuspended
+                  ? `Access to ${runtimeOrg?.name ?? 'this organization'} has been temporarily suspended by a Platform Administrator. Your data remains preserved.`
+                  : 'Neqtra AI is currently undergoing scheduled maintenance. Please check back shortly.'}
+              </p>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Sign Out
+              </button>
+            </div>
+          </main>
+        ) : isDisabledRoute && !user?.isPlatformAdmin ? (
+          <main className="flex-1 flex items-center justify-center p-6">
+            <div className="max-w-md w-full bg-white border border-[#E5E7EB] rounded-2xl p-6 text-center space-y-3 shadow-card">
+              <h2 className="text-base font-display font-bold text-[#111827]">
+                Module Disabled
+              </h2>
+              <p className="text-xs text-[#6B7280]">
+                This module has been disabled by your Platform Administrator via feature flags.
+              </p>
+              <Link
+                to="/app"
+                className="inline-flex items-center px-4 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium"
+              >
+                Return to Dashboard
+              </Link>
+            </div>
+          </main>
+        ) : (
+          <main
+            className={
+              isInboxRoute
+                ? 'flex-1 min-h-0 w-full overflow-hidden'
+                : 'flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto'
+            }
+          >
+            <Outlet />
+          </main>
+        )}
+        <PhoneTabBar onMenu={() => setMobileMenuOpen(true)} />
       </div>
 
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
-    </div>
+      <TrialStatusModal />
+
+      <Modal
+        open={createWsOpen}
+        onClose={() => setCreateWsOpen(false)}
+        title="Create Client Workspace"
+        description="Each workspace isolates its own agents, knowledge base, mailboxes, and calendars."
+        footer={
+          <>
+            <Button size="sm" variant="secondary" onClick={() => setCreateWsOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              size="sm"
+              loading={createWorkspaceMutation.isPending}
+              disabled={newWsName.trim().length < 2}
+              onClick={() => createWorkspaceMutation.mutate()}
+            >
+              Create Workspace
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Input
+            label="Workspace Name"
+            placeholder="Acme Corp Outbound"
+            value={newWsName}
+            onChange={(e) => setNewWsName(e.target.value)}
+          />
+          <Input
+            label="Timezone"
+            placeholder="UTC"
+            value={newWsTz}
+            onChange={(e) => setNewWsTz(e.target.value)}
+          />
+        </div>
+      </Modal>
+    </ThemeTokenScope>
   );
 }

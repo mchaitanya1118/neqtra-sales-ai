@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { prisma } from '@neqtra/database';
 import { ForbiddenError, NotFoundError, slugify } from '@neqtra/shared';
 import { hasPermission } from '@neqtra/types';
-import { requireAuth, type AuthenticatedRequest } from '../../middleware/auth.js';
+import {
+  findActiveMembership,
+  requireAuth,
+  type AuthenticatedRequest,
+} from '../../middleware/auth.js';
 
 export const organizationsRouter = Router();
 
@@ -22,12 +26,21 @@ const updateOrgSchema = z.object({
 
 organizationsRouter.use(requireAuth);
 
+// These routes check membership themselves (no requireTenantContext), so apply its impersonation lock here.
+function assertImpersonationScope(req: AuthenticatedRequest, orgId: string): void {
+  const imp = req.auth!.impersonation;
+  if (imp && imp.organizationId !== orgId) {
+    throw new ForbiddenError('Impersonation session is locked to a single organization');
+  }
+}
+
 organizationsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
   try {
     const memberships = await prisma.organizationMember.findMany({
       where: {
         userId: req.auth!.userId,
         organization: { deletedAt: null },
+        ...(req.auth!.impersonation ? { organizationId: req.auth!.impersonation.organizationId } : {}),
       },
       include: {
         organization: {
@@ -67,6 +80,17 @@ organizationsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
 organizationsRouter.post('/', async (req: AuthenticatedRequest, res, next) => {
   try {
     const input = createOrgSchema.parse(req.body);
+    // A new business starts on a fresh trial, which would be a way around a suspension
+    const suspended = await prisma.organizationMember.count({
+      where: {
+        userId: req.auth!.userId,
+        role: 'ORG_OWNER',
+        organization: { status: 'SUSPENDED', deletedAt: null },
+      },
+    });
+    if (suspended) {
+      throw new ForbiddenError('Your business is suspended, so you can’t create a new one.');
+    }
     const slug = `${slugify(input.name) || 'org'}-${crypto.randomBytes(3).toString('hex')}`;
 
     const org = await prisma.$transaction(async (tx) => {
@@ -119,6 +143,8 @@ organizationsRouter.post('/', async (req: AuthenticatedRequest, res, next) => {
 organizationsRouter.get('/:id', async (req: AuthenticatedRequest, res, next) => {
   try {
     const orgId = String(req.params.id);
+    assertImpersonationScope(req, orgId);
+    await findActiveMembership(req.auth!.userId, orgId);
     const membership = await prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId: orgId, userId: req.auth!.userId } },
       include: {
@@ -151,20 +177,12 @@ organizationsRouter.get('/:id', async (req: AuthenticatedRequest, res, next) => 
 organizationsRouter.patch('/:id', async (req: AuthenticatedRequest, res, next) => {
   try {
     const orgId = String(req.params.id);
+    assertImpersonationScope(req, orgId);
     const input = updateOrgSchema.parse(req.body);
 
-    const membership = await prisma.organizationMember.findUnique({
-      where: { organizationId_userId: { organizationId: orgId, userId: req.auth!.userId } },
-    });
+    const membership = await findActiveMembership(req.auth!.userId, orgId);
 
-    if (!membership && !req.auth!.isPlatformAdmin) {
-      throw new ForbiddenError('You do not have access to this organization');
-    }
-
-    if (
-      membership &&
-      !hasPermission(membership.role, 'org:write', req.auth!.isPlatformAdmin)
-    ) {
+    if (!hasPermission(membership.role, 'org:write')) {
       throw new ForbiddenError('Missing permission: org:write');
     }
 
@@ -182,13 +200,15 @@ organizationsRouter.patch('/:id', async (req: AuthenticatedRequest, res, next) =
 organizationsRouter.get('/:id/members', async (req: AuthenticatedRequest, res, next) => {
   try {
     const orgId = String(req.params.id);
+    assertImpersonationScope(req, orgId);
     const membership = await prisma.organizationMember.findUnique({
       where: { organizationId_userId: { organizationId: orgId, userId: req.auth!.userId } },
     });
 
-    if (!membership && !req.auth!.isPlatformAdmin) {
+    if (!membership) {
       throw new ForbiddenError('You do not have access to this organization');
     }
+    await findActiveMembership(req.auth!.userId, orgId);
 
     const members = await prisma.organizationMember.findMany({
       where: { organizationId: orgId },

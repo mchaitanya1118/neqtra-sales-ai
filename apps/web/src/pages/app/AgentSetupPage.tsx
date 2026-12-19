@@ -11,7 +11,6 @@ import {
   Check,
   Loader2,
   Mail,
-  Calendar,
   Workflow,
   ShieldCheck,
   Cpu,
@@ -43,7 +42,6 @@ interface AgentWizardDraft {
   faqText: string;
   // Step 2: Inbound
   connectedChannels: string[];
-  inboundScope: 'all_replies' | 'new_leads_only' | 'engaged_only';
   // Step 3: Response
   modelId: string;
   temperature: number;
@@ -54,11 +52,7 @@ interface AgentWizardDraft {
   bookingLink: string;
   meetingDurationMins: number;
   timezone: string;
-  // Step 5: Workflows
-  attachedWorkflowIds: string[];
-  autoUpdateCrm: boolean;
-  escalateComplaints: boolean;
-  // Step 6: Approvals
+  // Step 5 only informs; step 6: Approvals
   executionMode: 'APPROVAL_REQUIRED' | 'SUGGEST_ONLY' | 'AUTONOMOUS';
   maxDailyActions: number;
   dailyBudgetUsd: number;
@@ -78,7 +72,6 @@ const DEFAULT_DRAFT: AgentWizardDraft = {
   resources: [],
   faqText: '',
   connectedChannels: ['email'],
-  inboundScope: 'all_replies',
   modelId: '',
   temperature: 0.3,
   maxOutputTokens: 800,
@@ -87,9 +80,6 @@ const DEFAULT_DRAFT: AgentWizardDraft = {
   bookingLink: '',
   meetingDurationMins: 30,
   timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-  attachedWorkflowIds: [],
-  autoUpdateCrm: true,
-  escalateComplaints: true,
   executionMode: 'APPROVAL_REQUIRED',
   maxDailyActions: 100,
   dailyBudgetUsd: 10,
@@ -118,13 +108,13 @@ const STEPS = [
     id: 4,
     code: 'STEP 4',
     label: 'Calendar',
-    subtitle: 'Configure meeting booking preferences and availability',
+    subtitle: 'Share a booking link with people who want a call',
   },
   {
     id: 5,
     code: 'STEP 5',
     label: 'Workflows',
-    subtitle: 'Attach automated follow-ups and CRM update rules',
+    subtitle: 'See what happens around each reply',
   },
   {
     id: 6,
@@ -164,18 +154,17 @@ const OBJECTIVES = [
 
 interface IntegrationConnectionDTO {
   id: string;
-  providerKey: string;
-  category: string;
+  provider: string;
   displayName: string;
   status: string;
-  accountEmail?: string | null;
+  accounts: Array<{ accountEmail: string | null }>;
 }
 
 interface ProviderDTO {
   id: string;
   name: string;
   type: string;
-  status: string;
+  ready: boolean;
   models: Array<{ id: string; modelKey: string; displayName: string }>;
 }
 
@@ -227,7 +216,7 @@ export function AgentSetupPage() {
   const integrationsQuery = useQuery({
     queryKey: ['integrations-list', activeOrgId, activeWorkspaceId],
     queryFn: () => api.get<IntegrationConnectionDTO[]>('/integrations'),
-    enabled: Boolean(activeOrgId) && (step === 2 || step === 4),
+    enabled: Boolean(activeOrgId) && (step === 2),
   });
 
   const providersQuery = useQuery({
@@ -304,9 +293,6 @@ export function AgentSetupPage() {
         LANGUAGES.find((l) => l.label === draft.replyLanguage) ?? LANGUAGES[0];
 
       const allowlistedTools = ['get_lead_details', 'search_knowledge', 'add_lead_note'];
-      if (draft.autoUpdateCrm) allowlistedTools.push('update_lead_status');
-      if (draft.enableMeetingBooking) allowlistedTools.push('check_calendar_availability');
-      if (draft.escalateComplaints) allowlistedTools.push('escalate_conversation');
 
       // 1. Create the AI Agent
       const createdAgent = await api.post<{ id: string; name: string }>('/ai/agents', {
@@ -325,10 +311,16 @@ export function AgentSetupPage() {
           draft.connectedChannels.length > 0 ? draft.connectedChannels : ['email'],
         temperature: draft.temperature,
         maxOutputTokens: draft.maxOutputTokens,
-        maxDailyActions: draft.maxDailyActions,
-        dailyBudgetUsd: draft.dailyBudgetUsd,
+        maxDailyActions: draft.maxDailyActions || 100,
+        dailyBudgetUsd: draft.dailyBudgetUsd || 10,
         allowlistedTools,
       });
+
+      let failedDocs = 0;
+      const saveDocument = (doc: object) =>
+        api.post('/knowledge/documents', doc).catch(() => {
+          failedDocs += 1;
+        });
 
       // 2. Persist Company Knowledge Document (if provided)
       const companyKnowledgeParts = [
@@ -339,41 +331,35 @@ export function AgentSetupPage() {
       ].filter(Boolean);
 
       if (companyKnowledgeParts.join('\n').length >= 15) {
-        await api
-          .post('/knowledge/documents', {
-            title: `${draft.companyName || 'Company'} Profile (${createdAgent.name})`,
-            sourceType: 'manual',
-            sourceUrl: draft.companyWebsite.trim() || undefined,
-            content: companyKnowledgeParts.join('\n\n'),
-          })
-          .catch(() => null);
+        await saveDocument({
+          title: `${draft.companyName || 'Company'} Profile (${createdAgent.name})`,
+          sourceType: 'manual',
+          sourceUrl: draft.companyWebsite.trim() || undefined,
+          content: companyKnowledgeParts.join('\n\n'),
+        });
       }
 
       // 3. Persist Knowledge Resources
       for (const r of draft.resources) {
         const content = `Resource Type: ${r.type}\nTitle: ${r.title}\nURL: ${r.url}\nShare this approved resource with prospects when relevant.`;
-        await api
-          .post('/knowledge/documents', {
-            title: `${r.type}: ${r.title}`,
-            sourceType: 'url',
-            sourceUrl: r.url,
-            content,
-          })
-          .catch(() => null);
+        await saveDocument({
+          title: `${r.type}: ${r.title}`,
+          sourceType: 'url',
+          sourceUrl: r.url,
+          content,
+        });
       }
 
       // 4. Persist FAQ Knowledge Document (if provided)
       if (draft.faqText.trim().length >= 10) {
-        await api
-          .post('/knowledge/documents', {
-            title: `${draft.companyName || createdAgent.name} FAQ`,
-            sourceType: 'faq',
-            content: draft.faqText.trim(),
-          })
-          .catch(() => null);
+        await saveDocument({
+          title: `${draft.companyName || createdAgent.name} FAQ`,
+          sourceType: 'faq',
+          content: draft.faqText.trim(),
+        });
       }
 
-      return createdAgent;
+      return { ...createdAgent, failedDocs };
     },
     onSuccess: (agent) => {
       localStorage.removeItem(STORAGE_KEY);
@@ -381,8 +367,10 @@ export function AgentSetupPage() {
       queryClient.invalidateQueries({ queryKey: ['knowledge-documents'] });
       pushToast({
         title: `${agent.name} created`,
-        description: 'Your inbox agent and knowledge base entries are ready.',
-        variant: 'success',
+        description: agent.failedDocs
+          ? `${agent.failedDocs} knowledge item(s) could not be saved. Add them in Knowledge Base.`
+          : 'Test it once, then activate it.',
+        variant: agent.failedDocs ? 'warning' : 'success',
       });
       navigate('/app/agents');
     },
@@ -436,16 +424,6 @@ export function AgentSetupPage() {
     );
   };
 
-  const toggleWorkflow = (wfId: string) => {
-    const exists = draft.attachedWorkflowIds.includes(wfId);
-    updateDraft(
-      'attachedWorkflowIds',
-      exists
-        ? draft.attachedWorkflowIds.filter((w) => w !== wfId)
-        : [...draft.attachedWorkflowIds, wfId]
-    );
-  };
-
   const canContinueFromStep1 =
     draft.agentName.trim().length >= 2 &&
     draft.companyName.trim().length >= 1 &&
@@ -479,19 +457,12 @@ export function AgentSetupPage() {
     }
   };
 
-  const connectedComms = (integrationsQuery.data ?? []).filter((c) =>
-    ['email', 'outreach', 'messaging'].includes(c.category.toLowerCase())
+  const mailboxes = (integrationsQuery.data ?? []).filter((c) =>
+    ['GMAIL', 'OUTLOOK'].includes(c.provider)
   );
-  const connectedCalendars = (integrationsQuery.data ?? []).filter(
-    (c) => c.category.toLowerCase() === 'calendar'
-  );
-  const allModels = (providersQuery.data ?? []).flatMap((p) =>
-    p.models.map((m) => ({
-      id: m.id,
-      label: `${p.name} — ${m.displayName}`,
-      providerStatus: p.status,
-    }))
-  );
+  const allModels = (providersQuery.data ?? [])
+    .filter((p) => p.ready)
+    .flatMap((p) => p.models.map((m) => ({ id: m.id, label: `${p.name}: ${m.displayName}` })));
 
   return (
     <div className="min-h-screen bg-[#F8F9FB] text-[#111827] flex flex-col">
@@ -889,23 +860,18 @@ export function AgentSetupPage() {
                   {[
                     {
                       key: 'email',
-                      label: 'Email (Gmail / Outlook / SMTP)',
-                      desc: 'Direct inbox conversations and reply threads',
-                    },
-                    {
-                      key: 'outreach',
-                      label: 'Sales Outreach (Smartlead / Instantly / Lemlist)',
-                      desc: 'Campaign replies synced from outreach platforms',
+                      label: 'Email (Gmail / Outlook)',
+                      desc: 'Drafts on request, plus auto-reply when you switch it on',
                     },
                     {
                       key: 'whatsapp',
                       label: 'WhatsApp Business',
-                      desc: 'Verified Meta Cloud API customer conversations',
+                      desc: 'Drafts on request only; no auto-reply yet',
                     },
                     {
                       key: 'linkedin',
                       label: 'LinkedIn (Authorized Partner)',
-                      desc: 'Permitted organization & partner messaging',
+                      desc: 'Drafts on request only; no auto-reply yet',
                     },
                   ].map((ch) => {
                     const selected = draft.connectedChannels.includes(ch.key);
@@ -957,15 +923,14 @@ export function AgentSetupPage() {
                   </div>
                   {integrationsQuery.isLoading ? (
                     <p className="text-xs text-[#6B7280]">Checking connected accounts...</p>
-                  ) : connectedComms.length === 0 ? (
+                  ) : mailboxes.length === 0 ? (
                     <p className="text-xs text-[#6B7280]">
-                      No email or outreach accounts are connected yet. You can finish creating this
-                      agent now and connect Gmail, Outlook, Smartlead, or Instantly anytime in{' '}
-                      <span className="font-medium text-[#111827]">Integrations</span>.
+                      No mailbox is connected yet. You can finish creating this agent now and connect
+                      Gmail or Outlook later in Integrations.
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      {connectedComms.map((conn) => (
+                      {mailboxes.map((conn) => (
                         <span
                           key={conn.id}
                           className="inline-flex items-center gap-1.5 rounded-full bg-white border border-[#E5E7EB] px-3 py-1 text-xs text-[#111827]"
@@ -976,33 +941,15 @@ export function AgentSetupPage() {
                             }`}
                           />
                           {conn.displayName}
-                          {conn.accountEmail ? ` (${conn.accountEmail})` : ''}
+                          {conn.accounts[0]?.accountEmail && conn.accounts[0].accountEmail !== conn.displayName
+                            ? ` (${conn.accounts[0].accountEmail})`
+                            : ''}
                         </span>
                       ))}
                     </div>
                   )}
                 </div>
 
-                {/* Scope */}
-                <div className="space-y-2">
-                  <label className="block text-xs font-medium text-[#111827]">
-                    Which conversations should this agent process?
-                  </label>
-                  <select
-                    value={draft.inboundScope}
-                    onChange={(e) =>
-                      updateDraft(
-                        'inboundScope',
-                        e.target.value as AgentWizardDraft['inboundScope']
-                      )
-                    }
-                    className="w-full max-w-md h-10 rounded-lg border border-[#E5E7EB] bg-white px-3 text-sm text-[#111827]"
-                  >
-                    <option value="all_replies">All incoming prospect replies</option>
-                    <option value="new_leads_only">Only new &amp; uncontacted leads</option>
-                    <option value="engaged_only">Only warm / engaged conversations</option>
-                  </select>
-                </div>
               </section>
             )}
 
@@ -1037,8 +984,7 @@ export function AgentSetupPage() {
                     </select>
                     {allModels.length === 0 && (
                       <p className="text-[11px] text-[#6B7280] mt-1 flex items-center gap-1">
-                        <Cpu className="h-3 w-3" /> Configure OpenAI, Gemini, Anthropic, or Ollama
-                        in Providers &amp; Models.
+                        <Cpu className="h-3 w-3" /> No AI key yet. Add one in Providers &amp; Models after this.
                       </p>
                     )}
                   </div>
@@ -1065,7 +1011,7 @@ export function AgentSetupPage() {
                       Creativity (Temperature): {draft.temperature.toFixed(1)}
                     </label>
                     <span className="text-[11px] text-[#6B7280]">
-                      Lower = more factual &amp; consistent
+                      Lower = more consistent. The newest models ignore this
                     </span>
                   </div>
                   <input
@@ -1083,8 +1029,17 @@ export function AgentSetupPage() {
                   <label className="block text-xs font-medium text-[#111827] mb-1.5">
                     System Instructions{' '}
                     <span className="font-normal text-[#9CA3AF]">
-                      (auto-generated from Step 1, fully editable)
+                      (written from your answers, fully editable)
                     </span>
+                    {draft.customInstructions && (
+                      <button
+                        type="button"
+                        onClick={() => updateDraft('customInstructions', '')}
+                        className="ml-2 font-medium text-[#2563EB] hover:underline"
+                      >
+                        Undo my edits
+                      </button>
+                    )}
                   </label>
                   <textarea
                     rows={7}
@@ -1105,8 +1060,8 @@ export function AgentSetupPage() {
                       Calendar &amp; Meeting Scheduling
                     </h2>
                     <p className="text-xs text-[#6B7280] mt-0.5">
-                      Let your agent check real availability or share a verified booking link when
-                      prospects ask for a call.
+                      With Bookings turned on, your agent offers your real free times by itself. Add a
+                      link here only if you use another booking tool.
                     </p>
                   </div>
                   <label className="inline-flex items-center gap-2 text-xs font-medium text-[#111827] cursor-pointer">
@@ -1116,7 +1071,7 @@ export function AgentSetupPage() {
                       onChange={(e) => updateDraft('enableMeetingBooking', e.target.checked)}
                       className="rounded border-[#D1D5DB] text-[#111827] focus:ring-[#111827]"
                     />
-                    Enable booking
+                    Share a booking link
                   </label>
                 </div>
 
@@ -1171,28 +1126,6 @@ export function AgentSetupPage() {
                       </div>
                     </div>
 
-                    <div className="rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] p-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5 text-xs text-[#4B5563]">
-                        <Calendar className="h-4 w-4 text-[#111827]" />
-                        {connectedCalendars.length > 0 ? (
-                          <span>
-                            {connectedCalendars.length} calendar integration(s) connected.
-                          </span>
-                        ) : (
-                          <span>
-                            No live calendar connected yet (Google Calendar, Outlook, Cal.com,
-                            Calendly).
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => navigate('/app/integrations')}
-                        className="text-xs font-medium text-[#111827] hover:underline inline-flex items-center gap-1"
-                      >
-                        Connect calendar <ExternalLink className="h-3 w-3" />
-                      </button>
-                    </div>
                   </>
                 )}
               </section>
@@ -1206,47 +1139,37 @@ export function AgentSetupPage() {
                     Workflows &amp; Follow-up Rules
                   </h2>
                   <p className="text-xs text-[#6B7280] mt-0.5">
-                    Control how this agent updates your CRM and triggers workspace automations.
+                    What happens around each reply. Nothing to set up here.
                   </p>
                 </div>
 
-                <div className="space-y-3">
-                  <label className="flex items-start gap-3 p-4 rounded-xl border border-[#E5E7EB] cursor-pointer hover:bg-[#FAFAFB]">
-                    <input
-                      type="checkbox"
-                      checked={draft.autoUpdateCrm}
-                      onChange={(e) => updateDraft('autoUpdateCrm', e.target.checked)}
-                      className="mt-0.5 rounded border-[#D1D5DB] text-[#111827]"
-                    />
-                    <div>
-                      <p className="text-sm font-medium text-[#111827]">
-                        Automatically update CRM lead status &amp; score
-                      </p>
-                      <p className="text-xs text-[#6B7280] mt-0.5">
-                        Moves interested leads to Engaged and logs structured intent scores on
-                        every reply.
-                      </p>
-                    </div>
-                  </label>
-
-                  <label className="flex items-start gap-3 p-4 rounded-xl border border-[#E5E7EB] cursor-pointer hover:bg-[#FAFAFB]">
-                    <input
-                      type="checkbox"
-                      checked={draft.escalateComplaints}
-                      onChange={(e) => updateDraft('escalateComplaints', e.target.checked)}
-                      className="mt-0.5 rounded border-[#D1D5DB] text-[#111827]"
-                    />
-                    <div>
-                      <p className="text-sm font-medium text-[#111827]">
-                        Escalate complaints &amp; unsubscribe requests automatically
-                      </p>
-                      <p className="text-xs text-[#6B7280] mt-0.5">
-                        Always flags complaints for human review and suppresses outreach on
-                        opt-outs.
-                      </p>
-                    </div>
-                  </label>
-                </div>
+                <ul className="space-y-3">
+                  {[
+                    [
+                      'Lead scores stay up to date',
+                      'Each time the agent reads a message, the lead gets a new score.',
+                    ],
+                    [
+                      'Complaints always wait for a person',
+                      'So do emails the agent is unsure about. They are never answered automatically.',
+                    ],
+                    [
+                      'Unsubscribe requests are respected',
+                      'People who opt out stop getting automatic replies.',
+                    ],
+                  ].map(([title, text]) => (
+                    <li
+                      key={title}
+                      className="flex items-start gap-3 p-4 rounded-xl border border-[#E5E7EB]"
+                    >
+                      <Check className="h-4 w-4 mt-0.5 text-emerald-600 shrink-0" />
+                      <div>
+                        <p className="text-sm font-medium text-[#111827]">{title}</p>
+                        <p className="text-xs text-[#6B7280] mt-0.5">{text}</p>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
 
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -1265,36 +1188,24 @@ export function AgentSetupPage() {
                     <p className="text-xs text-[#6B7280]">Loading workflows...</p>
                   ) : !(workflowsQuery.data ?? []).length ? (
                     <div className="rounded-xl border border-dashed border-[#D1D5DB] p-4 text-xs text-[#6B7280]">
-                      No custom workflows created yet. You can attach follow-up workflows later
-                      from the Automations tab.
+                      No workflows yet. They run on their own triggers, next to your agents.
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      {(workflowsQuery.data ?? []).map((wf) => {
-                        const checked = draft.attachedWorkflowIds.includes(wf.id);
-                        return (
-                          <button
-                            key={wf.id}
-                            type="button"
-                            onClick={() => toggleWorkflow(wf.id)}
-                            className={`text-left p-3.5 rounded-xl border transition-all ${
-                              checked
-                                ? 'border-[#111827] bg-[#F8F9FB]'
-                                : 'border-[#E5E7EB] hover:border-[#D1D5DB]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-medium text-[#111827] flex items-center gap-1.5 truncate">
-                                <Workflow className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
-                                {wf.name}
-                              </span>
-                              <span className="text-[10px] uppercase font-medium text-[#6B7280]">
-                                {wf.status}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
+                      {(workflowsQuery.data ?? []).map((wf) => (
+                        <div
+                          key={wf.id}
+                          className="p-3.5 rounded-xl border border-[#E5E7EB] flex items-center justify-between gap-2"
+                        >
+                          <span className="text-xs font-medium text-[#111827] flex items-center gap-1.5 truncate">
+                            <Workflow className="h-3.5 w-3.5 text-[#4B5563] shrink-0" />
+                            {wf.name}
+                          </span>
+                          <span className="text-[10px] uppercase font-medium text-[#6B7280]">
+                            {wf.status}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -1332,7 +1243,7 @@ export function AgentSetupPage() {
                       mode: 'AUTONOMOUS' as const,
                       title: 'Send automatically',
                       badge: null,
-                      desc: 'Agent sends replies automatically within allowlisted tools and daily limits.',
+                      desc: 'New emails get a reply without you checking it first, once auto-reply is also on in Unified Inbox.',
                     },
                   ].map((opt) => {
                     const selected = draft.executionMode === opt.mode;
@@ -1368,7 +1279,7 @@ export function AgentSetupPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-[#111827] mb-1.5">
-                      Maximum actions per day
+                      Replies per day, at most
                     </label>
                     <input
                       type="number"

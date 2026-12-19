@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -9,6 +8,7 @@ import {
   YAxis,
   Tooltip,
   CartesianGrid,
+  Legend,
 } from 'recharts';
 import {
   Users,
@@ -32,18 +32,27 @@ import {
   Mail,
   MessageSquare,
 } from 'lucide-react';
+import { DEFAULT_DAYS, useDashboardMetrics, useSetupProgress } from '../../hooks/useDashboard';
 import type { DashboardMetricsDTO } from '@neqtra/types';
-import { api } from '../../lib/api';
 import { useAuthStore } from '../../store/auth';
+import { useAppRuntime } from '../../hooks/useAppRuntime';
 import { Badge, Card, EmptyState, Skeleton } from '../../components/ui/Primitives';
 import { Button } from '../../components/ui/Button';
 
-interface AgentSummaryDTO {
-  id: string;
-  name: string;
-  type: string;
-  status: string;
-  executionMode: string;
+const STEP_ICONS = { agent: MessageSquare, connect: Plug, draft: PencilLine, send: Send };
+
+const readable = (value: string) => {
+  const text = value.replace(/_/g, ' ').toLowerCase();
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+function timeAgo(iso: string | null): string {
+  if (!iso) return '';
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60_000));
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}h ago`;
+  return `${Math.floor(minutes / (24 * 60))}d ago`;
 }
 
 const GRID_BG_STYLE = {
@@ -57,84 +66,108 @@ const HATCHED_SQUARE_STYLE = {
     'repeating-linear-gradient(-45deg, #E5E7EB 0px, #E5E7EB 2px, #F9FAFB 2px, #F9FAFB 5px)',
 };
 
-export function OverviewPage() {
-  const navigate = useNavigate();
-  const { activeOrgId, activeWorkspaceId } = useAuthStore();
-  const [days, setDays] = useState(14);
-  const [showHowItWorks, setShowHowItWorks] = useState(true);
-
-  const dismissKey = `neqtra_dashboard_setup_dismissed_${activeWorkspaceId || activeOrgId || 'default'}`;
-  const [setupDismissed, setSetupDismissed] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(dismissKey) === '1';
-    } catch {
-      return false;
-    }
-  });
-
-  const { data, isLoading, isError, error, refetch } = useQuery({
-    queryKey: ['dashboard', activeOrgId, activeWorkspaceId, days],
-    queryFn: () => api.get<DashboardMetricsDTO>(`/analytics/dashboard?days=${days}`),
-    enabled: Boolean(activeOrgId),
-  });
-
-  const agentsQuery = useQuery({
-    queryKey: ['ai-agents', activeOrgId, activeWorkspaceId],
-    queryFn: () => api.get<AgentSummaryDTO[]>('/ai/agents'),
-    enabled: Boolean(activeOrgId),
-  });
-
-  const integrationsQuery = useQuery({
-    queryKey: ['integrations-list', activeOrgId, activeWorkspaceId],
-    queryFn: () => api.get<Array<{ id: string; status: string }>>('/integrations'),
-    enabled: Boolean(activeOrgId),
-  });
-
-  const hasAgent = (agentsQuery.data?.length ?? 0) > 0;
-  const hasConnectedTool =
-    integrationsQuery.data?.some((c) => c.status === 'CONNECTED') ?? false;
-  const hasDraftedReply =
-    (data?.repliesAwaitingApproval ?? 0) + (data?.aiRepliesSent ?? 0) > 0;
-  const hasSentReply = (data?.aiRepliesSent ?? 0) > 0;
-
-  const setupSteps = [
+/** What customers' replies were about, and what became of the AI's answers. */
+function ReplyBreakdown({ data }: { data: DashboardMetricsDTO }) {
+  const { intentBreakdown, receivedBreakdown, sentBreakdown } = data;
+  if (!intentBreakdown) return null;
+  const { positive, other, negative } = intentBreakdown;
+  const cards: Array<{ title: string; note?: string; rows: Array<[string, number]> }> = [
     {
-      num: '01',
-      title: 'Create your first agent',
-      description: 'Pick a starting point and answer a few questions.',
-      done: hasAgent,
-      to: '/app/setup',
-      icon: MessageSquare,
+      title: 'Good replies',
+      note: `${data.positiveRate ?? 0}% of all`,
+      rows: [
+        ['Want a meeting', positive.meetingRequest],
+        ['Interested', positive.interested],
+        ['Asked for information', positive.infoRequest],
+        ['Partners and customers', positive.referral],
+      ],
     },
     {
-      num: '02',
-      title: 'Connect an outbound tool',
-      description: 'Smartlead, Instantly, Gmail, Outlook and more. We verify the connection.',
-      done: hasConnectedTool,
-      to: '/app/integrations',
-      icon: Plug,
+      title: 'Other replies',
+      rows: [
+        ['Later or out of office', other.followUp],
+        ['Not sorted yet', other.uncategorized],
+        ['Not interested', negative.notInterested],
+        ['Unsubscribe or complaint', negative.unsubscribe + negative.doNotContact],
+      ],
     },
     {
-      num: '03',
-      title: 'Get your first reply drafted',
-      description: 'Once a lead replies, the draft shows up in Unified Inbox.',
-      done: hasDraftedReply,
-      to: '/app/inbox',
-      icon: PencilLine,
-    },
-    {
-      num: '04',
-      title: 'Send your first reply',
-      description: 'Approve a draft (or let auto-send do it) and you are live.',
-      done: hasSentReply,
-      to: '/app/agents',
-      icon: Send,
+      title: 'Messages',
+      rows: [
+        ['Received', receivedBreakdown?.humanReplies ?? 0],
+        ['Sent by agents', sentBreakdown?.sent ?? 0],
+        ['Waiting for approval', sentBreakdown?.pending ?? 0],
+        ['Could not be sent', sentBreakdown?.failed ?? 0],
+      ],
     },
   ];
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 sm:gap-4">
+      {cards.map((card) => (
+        <Card key={card.title} className="p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#111827]">{card.title}</h2>
+            {card.note && <Badge variant="success">{card.note}</Badge>}
+          </div>
+          <dl className="space-y-2 text-xs">
+            {card.rows.map(([label, value]) => (
+              <div key={label} className="flex items-center justify-between gap-3">
+                <dt className="text-[#4B5563]">{label}</dt>
+                <dd className="font-semibold text-[#111827] tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
+      ))}
+    </div>
+  );
+}
 
-  const completedSteps = setupSteps.filter((s) => s.done).length;
+export function OverviewPage() {
+  const navigate = useNavigate();
+  const { activeOrgId, activeWorkspaceId, setActiveWorkspace } = useAuthStore();
+  const [days, setDays] = useState(DEFAULT_DAYS);
+  const [showHowItWorks, setShowHowItWorks] = useState(true);
+
+  // Dismissal is remembered per workspace, so it is looked up again when the workspace changes
+  const dismissKey = `neqtra_dashboard_setup_dismissed_${activeWorkspaceId || activeOrgId || 'default'}`;
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  let setupDismissed = dismissedKey === dismissKey;
+  try {
+    setupDismissed ||= localStorage.getItem(dismissKey) === '1';
+  } catch {
+    // ignore storage errors
+  }
+
+  const { data, isLoading, isError, error, refetch, isFetching } = useDashboardMetrics(days);
+  const setup = useSetupProgress();
+  // Which parts are shown, and the welcome text, can be changed in the admin area's App Studio
+  const { data: runtime } = useAppRuntime();
+  const dashboard = runtime?.effectiveExperience?.appExperience.dashboard;
+  const shows = (key: string) => dashboard?.widgets.find((w) => w.key === key)?.visible !== false;
+  const agentsQuery = setup.agents;
+  const hasAgent = Boolean(agentsQuery.data?.length);
+
+  const setupSteps = setup.steps.map((step, i) => ({
+    ...step,
+    num: `0${i + 1}`,
+    icon: STEP_ICONS[step.id as keyof typeof STEP_ICONS],
+  }));
+  const completedSteps = setup.completed;
   const nextStep = setupSteps.find((s) => !s.done);
-  const showSetupHero = !setupDismissed && completedSteps < setupSteps.length;
+  const showSetupHero =
+    shows('setup_hero') && setup.ready && !setupDismissed && completedSteps < setupSteps.length;
+
+  const refreshAll = () => {
+    void refetch();
+    void agentsQuery.refetch();
+  };
+
+  const openConversation = (c: { id: string; workspaceId: string }) => {
+    // From the all-workspaces view, switch to the one this conversation belongs to
+    if (activeWorkspaceId !== c.workspaceId) setActiveWorkspace(c.workspaceId);
+    navigate(`/app/inbox?conversation=${c.id}`);
+  };
 
   const isEmptyWorkspace =
     !isLoading &&
@@ -149,22 +182,22 @@ export function OverviewPage() {
     } catch {
       // ignore storage errors
     }
-    setSetupDismissed(true);
+    setDismissedKey(dismissKey);
   };
 
   const kpis = data
     ? [
-        { label: 'Total Leads', value: data.totalLeads, sub: `+${data.newLeadsToday} today`, icon: Users },
-        { label: 'Conversations', value: data.totalConversations, sub: `${data.unreadConversations} unread`, icon: Inbox },
-        { label: 'AI Replies Sent', value: data.aiRepliesSent, sub: `${data.activeAgents} active agents`, icon: Bot },
-        { label: 'Awaiting Approval', value: data.repliesAwaitingApproval, sub: 'Human review queue', icon: Clock },
-        { label: 'Qualified Leads', value: data.qualifiedLeads, sub: `${data.meetingsBooked} meetings booked`, icon: CalendarCheck },
-        { label: 'Conversion Rate', value: `${data.conversionRate}%`, sub: 'Leads to meetings', icon: TrendingUp },
+        { label: 'Total Leads', value: data.totalLeads, sub: `+${data.newLeadsToday} today`, icon: Users, to: '/app/leads' },
+        { label: 'Conversations', value: data.totalConversations, sub: `${data.unreadConversations} unread in inbox`, icon: Inbox, to: '/app/inbox?folder=all' },
+        { label: 'AI Replies Sent', value: data.aiRepliesSent, sub: `${data.activeAgents} active ${data.activeAgents === 1 ? 'agent' : 'agents'}`, icon: Bot, to: '/app/inbox?folder=sent' },
+        { label: 'Awaiting Approval', value: data.repliesAwaitingApproval, sub: 'Replies to review', icon: Clock, to: '/app/agents?tab=approvals' },
+        { label: 'Qualified Leads', value: data.qualifiedLeads, sub: `${data.meetingsBooked} ${data.meetingsBooked === 1 ? 'meeting' : 'meetings'} scheduled`, icon: CalendarCheck, to: '/app/pipeline' },
+        { label: 'Conversion Rate', value: `${data.conversionRate}%`, sub: 'Leads that reached a meeting', icon: TrendingUp, to: '/app/analytics' },
       ]
     : [];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6 pb-4">
       {/* ==================== SETUP HERO BANNER (NEW USERS) ==================== */}
       {showSetupHero && (
         <section
@@ -178,7 +211,7 @@ export function OverviewPage() {
                 Setup
               </p>
               <h1 className="text-xl sm:text-2xl font-display font-bold text-[#111827] mt-1">
-                Get your first agent live
+                {dashboard?.setupHeroTitle || 'Get your first agent live'}
               </h1>
               <p className="text-xs text-[#6B7280] mt-1 flex flex-wrap items-center gap-2">
                 <span>
@@ -385,7 +418,7 @@ export function OverviewPage() {
         </Card>
       )}
 
-      {isEmptyWorkspace ? (
+      {isError && !data ? null : isEmptyWorkspace ? (
         <section
           className="rounded-2xl border border-[#E5E7EB] bg-white p-5 sm:p-6 shadow-[0_1px_2px_rgba(16,24,40,0.03)]"
           style={GRID_BG_STYLE}
@@ -499,74 +532,88 @@ export function OverviewPage() {
         </section>
       ) : (
         <>
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
               <h2 className="text-lg font-display font-bold text-[#111827]">Overview</h2>
-              <p className="text-xs text-[#6B7280] mt-0.5">
-                Live metrics calculated directly from your tenant database records.
+              <p className="text-xs text-[#6B7280] mt-0.5 truncate">
+                All-time totals for this workspace. Updates by itself.
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
-              <select
-                aria-label="Date range"
-                value={days}
-                onChange={(e) => setDays(Number(e.target.value))}
-                className="h-8 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#374151] focus:outline-none focus:border-[#2563EB]"
-              >
-                <option value={7}>Last 7 days</option>
-                <option value={14}>Last 14 days</option>
-                <option value={30}>Last 30 days</option>
-              </select>
-              <Button variant="secondary" size="sm" onClick={() => refetch()}>
-                <RefreshCw className="h-3.5 w-3.5" /> Refresh
+            <div className="flex items-center gap-2 shrink-0">
+              <Button variant="secondary" size="sm" disabled={isFetching} onClick={refreshAll}>
+                <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+                <span className="hidden xs:inline sm:inline">Refresh</span>
               </Button>
             </div>
           </div>
 
           {/* KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
+          <div
+            className={`${shows('kpi_strip') ? 'grid' : 'hidden'} grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3 sm:gap-4`}
+          >
             {isLoading
               ? Array.from({ length: 6 }).map((_, idx) => (
-                  <Card key={idx} className="p-4 space-y-3">
+                  <Card key={idx} className="p-3.5 sm:p-4 space-y-2.5">
                     <Skeleton className="h-3 w-20" />
-                    <Skeleton className="h-7 w-16" />
+                    <Skeleton className="h-7 w-14" />
                     <Skeleton className="h-3 w-24" />
                   </Card>
                 ))
               : kpis.map((kpi) => {
                   const Icon = kpi.icon;
                   return (
-                    <Card key={kpi.label} className="p-4">
-                      <div className="flex items-center justify-between text-[#6B7280]">
-                        <span className="text-xs font-medium">{kpi.label}</span>
-                        <Icon className="h-3.5 w-3.5" />
-                      </div>
-                      <p className="text-2xl font-display font-bold text-[#111827] mt-2 tabular-nums">
-                        {kpi.value}
-                      </p>
-                      <p className="text-[11px] text-[#6B7280] mt-1">{kpi.sub}</p>
-                    </Card>
+                    <Link key={kpi.label} to={kpi.to} className="block rounded-xl">
+                      <Card className="p-3.5 sm:p-4 h-full hover:border-[#10B981]/50 transition-colors">
+                        <div className="flex items-center justify-between gap-2 text-[#6B7280]">
+                          <span className="text-[11px] sm:text-xs font-medium truncate">
+                            {kpi.label}
+                          </span>
+                          <span className="h-6 w-6 rounded-lg bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0">
+                            <Icon className="h-3.5 w-3.5" />
+                          </span>
+                        </div>
+                        <p className="text-xl sm:text-2xl font-display font-bold text-[#111827] mt-2 tabular-nums">
+                          {kpi.value}
+                        </p>
+                        <p className="text-[11px] text-[#6B7280] mt-1 truncate">{kpi.sub}</p>
+                      </Card>
+                    </Link>
                   );
                 })}
           </div>
 
+          {shows('reply_funnel') && data?.intentBreakdown && <ReplyBreakdown data={data} />}
+
           {/* Charts + Recent Conversations */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            <Card className="lg:col-span-2 p-5">
-              <div className="flex items-center justify-between mb-4">
-                <div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-5">
+            <Card
+              className={`${shows('daily_activity_chart') ? 'flex' : 'hidden'} lg:col-span-2 p-4 sm:p-5 flex-col`}
+            >
+              <div className="flex items-start sm:items-center justify-between gap-3 mb-4">
+                <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-[#111827]">Activity Trend</h2>
-                  <p className="text-xs text-[#6B7280]">
-                    Daily leads captured, AI replies sent, and meetings booked
+                  <p className="text-xs text-[#6B7280] mt-0.5">
+                    New leads, AI replies sent and meetings scheduled each day
                   </p>
                 </div>
+                <select
+                  aria-label="Date range"
+                  value={days}
+                  onChange={(e) => setDays(Number(e.target.value))}
+                  className="h-8 shrink-0 rounded-lg border border-[#E5E7EB] bg-white px-2.5 text-xs font-medium text-[#374151] focus:outline-none focus:border-[#10B981]"
+                >
+                  <option value={7}>Last 7 days</option>
+                  <option value={14}>Last 14 days</option>
+                  <option value={30}>Last 30 days</option>
+                  <option value={90}>Last 90 days</option>
+                </select>
               </div>
 
               {isLoading ? (
-                <Skeleton className="h-64 w-full" />
+                <Skeleton className="h-52 sm:h-64 w-full" />
               ) : (
-                <div className="h-64">
+                <div className="h-52 sm:h-64 lg:h-auto lg:min-h-64 lg:flex-1">
                   <ResponsiveContainer width="100%" height="100%">
                     <AreaChart data={data?.dailyActivity ?? []}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
@@ -610,23 +657,35 @@ export function OverviewPage() {
                         fillOpacity={0.08}
                         strokeWidth={2}
                       />
+                      <Area
+                        type="monotone"
+                        dataKey="meetings"
+                        name="Meetings"
+                        stroke="#059669"
+                        fill="#059669"
+                        fillOpacity={0.08}
+                        strokeWidth={2}
+                      />
+                      <Legend iconType="plainline" wrapperStyle={{ fontSize: 11 }} />
                     </AreaChart>
                   </ResponsiveContainer>
                 </div>
               )}
             </Card>
 
-            <Card className="p-5 flex flex-col">
-              <div className="flex items-center justify-between mb-4">
-                <div>
+            <Card
+              className={`${shows('recent_conversations') ? 'flex' : 'hidden'} p-4 sm:p-5 flex-col`}
+            >
+              <div className="flex items-center justify-between gap-2 mb-3 sm:mb-4">
+                <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-[#111827]">Recent Conversations</h2>
-                  <p className="text-xs text-[#6B7280]">Latest tenant inbox activity</p>
+                  <p className="text-xs text-[#6B7280]">Newest first</p>
                 </div>
                 <Link
                   to="/app/inbox"
-                  className="text-xs font-medium text-[#2563EB] hover:underline flex items-center gap-0.5"
+                  className="text-xs font-semibold text-[#059669] hover:text-[#047857] hover:underline flex items-center gap-0.5 whitespace-nowrap shrink-0"
                 >
-                  Inbox <ArrowUpRight className="h-3 w-3" />
+                  Inbox <ArrowUpRight className="h-3.5 w-3.5" />
                 </Link>
               </div>
 
@@ -652,15 +711,31 @@ export function OverviewPage() {
               ) : (
                 <div className="divide-y divide-[#E5E7EB]">
                   {data.recentConversations.map((c) => (
-                    <div key={c.id} className="py-3 flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[#111827] truncate">
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => openConversation(c)}
+                      className="w-full text-left py-3 flex items-center justify-between gap-3 hover:bg-[#FAFAFB] transition-colors"
+                    >
+                      <span className="min-w-0">
+                        <span
+                          className={`block text-xs text-[#111827] truncate ${
+                            c.unreadCount > 0 ? 'font-bold' : 'font-medium'
+                          }`}
+                        >
                           {c.contactName}
-                        </p>
-                        <p className="text-[11px] text-[#6B7280] truncate">{c.contactEmail}</p>
-                      </div>
-                      <Badge variant={c.unreadCount > 0 ? 'brand' : 'neutral'}>{c.status}</Badge>
-                    </div>
+                        </span>
+                        <span className="block text-[11px] text-[#6B7280] truncate">
+                          {c.contactEmail}
+                        </span>
+                      </span>
+                      <span className="flex flex-col items-end gap-1 shrink-0">
+                        <Badge variant={c.unreadCount > 0 ? 'brand' : 'neutral'}>
+                          {readable(c.status)}
+                        </Badge>
+                        <span className="text-[10px] text-[#9CA3AF]">{timeAgo(c.lastMessageAt)}</span>
+                      </span>
+                    </button>
                   ))}
                 </div>
               )}
@@ -670,9 +745,11 @@ export function OverviewPage() {
       )}
 
       {/* ==================== BOTTOM SECTION: INBOX AGENTS ==================== */}
-      <section className="space-y-3 pt-1">
-        <div className="flex items-center justify-between gap-2">
-          <div>
+      <section
+        className={shows('inbox_agents_summary') ? 'space-y-3 pt-1' : 'hidden'}
+      >
+        <div className="flex items-start sm:items-center justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="text-base font-display font-bold text-[#111827]">Inbox agents</h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
               Agents read your campaign replies and draft answers for you.
@@ -681,22 +758,22 @@ export function OverviewPage() {
           {hasAgent && (
             <Link
               to="/app/agents"
-              className="text-xs font-medium text-[#111827] hover:underline inline-flex items-center gap-1"
+              className="text-xs font-semibold text-[#059669] hover:text-[#047857] hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0 mt-0.5 sm:mt-0"
             >
-              Manage all <ArrowRight className="h-3 w-3" />
+              Manage all <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
           {(agentsQuery.data ?? []).slice(0, 5).map((agent) => (
-            <Link key={agent.id} to="/app/agents" className="block">
-              <Card className="p-5 h-full flex flex-col justify-between gap-3 hover:border-[#D1D5DB] transition-colors">
+            <Link key={agent.id} to={`/app/agents/${agent.id}/edit`} className="block">
+              <Card className="p-4 sm:p-5 h-full flex flex-col justify-between gap-3 hover:border-[#10B981]/50 transition-colors">
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#111827]">{agent.name}</h3>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-[#111827] truncate">{agent.name}</h3>
                     <p className="text-[11px] text-[#6B7280] mt-0.5">
-                      {agent.type.replace(/_/g, ' ')}
+                      {readable(agent.type)}
                     </p>
                   </div>
                   <Badge
@@ -708,12 +785,12 @@ export function OverviewPage() {
                           : 'neutral'
                     }
                   >
-                    {agent.status}
+                    {readable(agent.status)}
                   </Badge>
                 </div>
                 <div className="flex items-center justify-between pt-2 border-t border-[#F1F3F6] text-[11px] text-[#6B7280]">
-                  <span>{agent.executionMode.replace(/_/g, ' ')}</span>
-                  <span className="font-medium text-[#111827] inline-flex items-center gap-1">
+                  <span>{readable(agent.executionMode)}</span>
+                  <span className="font-semibold text-[#059669] inline-flex items-center gap-1">
                     Open <ArrowRight className="h-3 w-3" />
                   </span>
                 </div>
@@ -722,21 +799,28 @@ export function OverviewPage() {
           ))}
 
           {/* Add First / New Agent Dashed Card */}
-          <button
-            type="button"
-            onClick={() => navigate('/app/agents/new')}
-            className="rounded-2xl border border-dashed border-[#D1D5DB] bg-white hover:border-[#9CA3AF] hover:bg-[#FAFAFB] px-6 py-10 text-center flex flex-col items-center justify-center transition-colors min-h-[180px]"
-          >
-            <div className="h-10 w-10 rounded-full bg-[#F3F4F6] flex items-center justify-center text-[#374151] mb-3">
-              <Plus className="h-4 w-4" />
-            </div>
-            <p className="text-sm font-semibold text-[#111827]">
-              {hasAgent ? 'Add another agent' : 'Add your first agent'}
-            </p>
-            <p className="text-xs text-[#6B7280] mt-1 max-w-[240px] leading-relaxed">
-              Pick where it works, connect your tool, and it starts drafting replies for you.
-            </p>
-          </button>
+          {setup.canCreateAgents && (
+            <button
+              type="button"
+              onClick={() => navigate('/app/agents/new')}
+              className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white hover:border-[#10B981] hover:bg-[#F8FAFC] px-4 py-4 sm:px-6 sm:py-10 text-left sm:text-center flex flex-row sm:flex-col items-center sm:justify-center gap-3.5 sm:gap-0 transition-colors sm:min-h-[180px]"
+            >
+              <div className="h-10 w-10 rounded-xl sm:rounded-full bg-[#ECFDF5] text-[#059669] flex items-center justify-center shrink-0 sm:mb-3">
+                <Plus className="h-4 w-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[#111827]">
+                  {hasAgent ? 'Add another agent' : 'Add your first agent'}
+                </p>
+                <p className="text-xs text-[#6B7280] mt-0.5 sm:mt-1 sm:max-w-[240px] leading-relaxed">
+                  Pick where it works, connect your tool, and it starts drafting replies for you.
+                </p>
+              </div>
+            </button>
+          )}
+          {!setup.canCreateAgents && agentsQuery.data && !hasAgent && (
+            <p className="text-xs text-[#6B7280]">No agents in this workspace yet.</p>
+          )}
         </div>
       </section>
     </div>

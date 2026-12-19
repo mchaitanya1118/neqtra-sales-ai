@@ -1,6 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useIsMutating,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
+import {
+  INBOX_FOLDERS,
+  describeInboxTerm,
+  formatInboxQuery,
+  parseInboxQuery,
+  type InboxFolder,
+} from '@neqtra/types';
 import {
   Inbox,
   Mail,
@@ -18,6 +33,7 @@ import {
   Search,
   SlidersHorizontal,
   Calendar,
+  ChevronDown,
   History,
   Maximize2,
   Columns2,
@@ -30,11 +46,17 @@ import {
   Bot,
   ArrowLeft,
   Linkedin,
+  Mails,
+  RotateCcw,
   X,
 } from 'lucide-react';
 import { api, ApiClientError } from '../../lib/api';
 import { useAuthStore } from '../../store/auth';
 import { useToastStore } from '../../store/toast';
+import { proposalTime, type MeetingProposal } from '../../lib/bookings';
+import { BookMeetingDialog } from '../../components/bookings/BookMeetingDialog';
+import { SavedViews } from '../../components/inbox/SavedViews';
+import { LiveStatus, useMailboxes } from '../../components/inbox/LiveStatus';
 import { Button } from '../../components/ui/Button';
 import { Badge, Card, Skeleton } from '../../components/ui/Primitives';
 import {
@@ -46,28 +68,34 @@ import {
   type ActivityEventDTO,
 } from '../../components/sales/SalesPrimitives';
 
-type PrimaryFolder =
-  | 'all'
-  | 'pending_approvals'
-  | 'escalated'
-  | 'failed_sends'
-  | 'drafts'
-  | 'sent'
-  | 'archived'
-  | 'promotions'
-  | 'marketing'
-  | 'spam'
-  | 'trash';
+const REPLY_GROUPS = [
+  { value: 'positive', label: 'Good replies' },
+  { value: 'other', label: 'Other' },
+  { value: 'negative', label: 'Not interested' },
+  { value: 'automated', label: 'Out of office' },
+];
 
-const PRIMARY_FOLDERS: Array<{ id: PrimaryFolder; label: string; icon: typeof Inbox }> = [
-  { id: 'all', label: 'All mails', icon: Inbox },
+const UNDO_SECONDS = 5;
+
+/** Everything needed to send, fixed when the button is pressed. */
+interface OutgoingMessage {
+  conversationId: string;
+  text: string;
+  mode: 'reply' | 'note' | 'inbound';
+  idempotencyKey: string;
+  approvalId?: string;
+}
+
+const PRIMARY_FOLDERS: Array<{ id: InboxFolder; label: string; icon: typeof Inbox }> = [
+  { id: 'inbox', label: 'Inbox', icon: Inbox },
+  { id: 'all', label: 'All mails', icon: Mails },
   { id: 'pending_approvals', label: 'Pending approvals', icon: Clock },
   { id: 'escalated', label: 'Escalated', icon: Hand },
   { id: 'failed_sends', label: 'Failed sends', icon: AlertTriangle },
   { id: 'drafts', label: 'Drafts', icon: FileText },
 ];
 
-const SECONDARY_FOLDERS: Array<{ id: PrimaryFolder; label: string; icon: typeof Inbox }> = [
+const SECONDARY_FOLDERS: Array<{ id: InboxFolder; label: string; icon: typeof Inbox }> = [
   { id: 'sent', label: 'Sent', icon: Send },
   { id: 'archived', label: 'Archive', icon: Archive },
   { id: 'promotions', label: 'Promotions', icon: Tag },
@@ -75,6 +103,66 @@ const SECONDARY_FOLDERS: Array<{ id: PrimaryFolder; label: string; icon: typeof 
   { id: 'spam', label: 'Spam', icon: MailWarning },
   { id: 'trash', label: 'Trash', icon: Trash2 },
 ];
+
+type MailFolder = 'INBOX' | 'PROMOTIONS' | 'MARKETING' | 'SPAM' | 'TRASH';
+
+const MAIL_FOLDER_LABELS: Record<MailFolder, string> = {
+  INBOX: 'Inbox',
+  PROMOTIONS: 'Promotions',
+  MARKETING: 'Marketing',
+  SPAM: 'Spam',
+  TRASH: 'Trash',
+};
+
+function decodeHtmlEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ');
+}
+
+/** Splits an email reply into the fresh message and any quoted thread history. */
+function splitQuotedReply(raw: string): { main: string; quoted: string | null } {
+  const text = decodeHtmlEntities(raw).trim();
+  const lines = text.split('\n');
+  const idx = lines.findIndex(
+    (line, i) =>
+      i > 0 &&
+      (/^>\s?/.test(line.trim()) ||
+        /^On .+wrote:\s*$/i.test(line.trim()) ||
+        /^-{3,}\s*Original Message\s*-{3,}$/i.test(line.trim()))
+  );
+  if (idx === -1) return { main: text, quoted: null };
+  const main = lines.slice(0, idx).join('\n').trim();
+  const quoted = lines.slice(idx).join('\n').trim();
+  if (!main) return { main: text, quoted: null };
+  return { main, quoted };
+}
+
+const PAGE_SIZE = 30;
+
+interface AutoReplyStatus {
+  mode: 'OFF' | 'DRAFT' | 'SEND';
+  mailbox: string | null;
+  agent: string | null;
+  agentMaySend: boolean;
+  aiReady: boolean;
+}
+
+/** Permanent deletion waiting for confirmation: specific conversations, or a whole folder. */
+type PendingDelete = { ids: string[] } | { all: 'TRASH' | 'SPAM' };
+
+const plural = (n: number) => `${n} conversation${n === 1 ? '' : 's'}`;
+
+interface FolderRule {
+  id: string;
+  matchType: 'SENDER' | 'DOMAIN';
+  value: string;
+  folder: MailFolder;
+}
 
 const LIFECYCLE_STATUSES = [
   'OPEN',
@@ -93,6 +181,7 @@ interface ConversationListItem {
   priority: string;
   unreadCount: number;
   lastMessageAt: string | null;
+  folder: MailFolder;
   contact: {
     id: string;
     firstName: string;
@@ -113,6 +202,8 @@ interface ConversationDetail {
   priority: string;
   unreadCount: number;
   tags: string[];
+  folder: MailFolder;
+  folderReason: string | null;
   assignedToId: string | null;
   contact: {
     id: string;
@@ -132,6 +223,7 @@ interface ConversationDetail {
     deliveryStatus: string;
     sentAt: string;
     senderUser?: { fullName: string } | null;
+    metadata?: { error?: string } | null;
   }>;
   internalNotes: Array<{
     id: string;
@@ -151,12 +243,21 @@ export function InboxPage() {
   const pushToast = useToastStore((s) => s.push);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const [folder, setFolder] = useState<PrimaryFolder>('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [folder, setFolder] = useState<InboxFolder>(() => {
+    const wanted = searchParams.get('folder') as InboxFolder | null;
+    return wanted && INBOX_FOLDERS.includes(wanted) ? wanted : 'inbox';
+  });
   const [replyFilter, setReplyFilter] = useState<'all' | 'needs_reply' | 'waiting_on_lead'>('all');
-  const [timeFilter, setTimeFilter] = useState<'any' | 'today' | '7d' | '30d'>('any');
+  const [timeFilter, setTimeFilter] = useState<'any' | '1' | '7' | '30'>('any');
   const [channelFilter, setChannelFilter] = useState<'' | 'email' | 'linkedin' | 'whatsapp'>('');
   const [layoutMode, setLayoutMode] = useState<'split' | 'focus'>('split');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const [autoReplyOpen, setAutoReplyOpen] = useState(false);
+  const [moveRule, setMoveRule] = useState<'' | 'sender' | 'domain'>('');
   const [showFiltersBar, setShowFiltersBar] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
@@ -202,70 +303,124 @@ export function InboxPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Map UI folder to backend `view` query param
-  const apiView = useMemo(() => {
-    if (folder === 'archived') return 'archived';
-    if (folder === 'pending_approvals' || folder === 'drafts') return 'follow_up';
-    if (folder === 'escalated') return 'unread';
-    return 'all';
-  }, [folder]);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const listQuery = useQuery({
-    queryKey: ['conversations', activeOrgId, activeWorkspaceId, apiView, search, channelFilter],
-    queryFn: () => {
-      const params = new URLSearchParams({ view: apiView });
-      if (search.trim()) params.set('search', search.trim());
+  const searchTerms = useMemo(() => parseInboxQuery(debouncedSearch), [debouncedSearch]);
+
+  const listQuery = useInfiniteQuery({
+    queryKey: [
+      'conversations',
+      activeOrgId,
+      activeWorkspaceId,
+      'list',
+      folder,
+      activeLabel,
+      debouncedSearch,
+      channelFilter,
+      replyFilter,
+      timeFilter,
+    ],
+    queryFn: ({ pageParam }) => {
+      // A label spans every folder, so it replaces the folder rather than narrowing it
+      const params = new URLSearchParams({
+        folder: activeLabel ? 'all' : folder,
+        page: String(pageParam),
+        limit: String(PAGE_SIZE),
+      });
+      if (activeLabel) params.set('label', activeLabel);
+      if (debouncedSearch) params.set('search', debouncedSearch);
       if (channelFilter) params.set('channel', channelFilter);
+      if (replyFilter !== 'all') {
+        params.set('reply', replyFilter === 'needs_reply' ? 'needed' : 'waiting');
+      }
+      if (timeFilter !== 'any') params.set('within', timeFilter);
       return api.get<ConversationListItem[]>(`/conversations?${params.toString()}`);
     },
+    initialPageParam: 1,
+    getNextPageParam: (lastPage, pages) =>
+      lastPage.length === PAGE_SIZE ? pages.length + 1 : undefined,
+    placeholderData: keepPreviousData,
     enabled: Boolean(activeOrgId),
   });
 
-  // Client-side refinement for segmented pills, date range, and secondary folders
-  const filteredConversations = useMemo(() => {
-    const items = listQuery.data ?? [];
-    const now = Date.now();
-    return items.filter((c) => {
-      if (folder === 'failed_sends' || folder === 'promotions' || folder === 'marketing' || folder === 'spam' || folder === 'trash') {
-        return false;
-      }
-      if (folder === 'sent' && c.latestMessage?.direction !== 'OUTBOUND') {
-        return false;
-      }
-      if (folder === 'escalated' && c.priority !== 'HIGH' && c.priority !== 'URGENT') {
-        return false;
-      }
-      if (replyFilter === 'needs_reply') {
-        const needs =
-          c.unreadCount > 0 ||
-          c.status === 'WAITING_FOR_TEAM' ||
-          c.latestMessage?.direction === 'INBOUND';
-        if (!needs) return false;
-      }
-      if (replyFilter === 'waiting_on_lead') {
-        const waiting =
-          c.status === 'WAITING_FOR_CUSTOMER' || c.latestMessage?.direction === 'OUTBOUND';
-        if (!waiting) return false;
-      }
-      if (timeFilter !== 'any' && c.lastMessageAt) {
-        const ageMs = now - new Date(c.lastMessageAt).getTime();
-        if (timeFilter === 'today' && ageMs > 24 * 60 * 60 * 1000) return false;
-        if (timeFilter === '7d' && ageMs > 7 * 24 * 60 * 60 * 1000) return false;
-        if (timeFilter === '30d' && ageMs > 30 * 24 * 60 * 60 * 1000) return false;
-      }
-      return true;
-    });
-  }, [listQuery.data, folder, replyFilter, timeFilter]);
+  // New mail can shift page boundaries between fetches, so drop repeats
+  const conversations = useMemo(
+    () => [
+      ...new Map((listQuery.data?.pages.flat() ?? []).map((c) => [c.id, c] as const)).values(),
+    ],
+    [listQuery.data]
+  );
 
-  const activeConversationId =
-    selectedId && filteredConversations.some((c) => c.id === selectedId)
-      ? selectedId
-      : filteredConversations[0]?.id ?? null;
+  const foldersQuery = useQuery({
+    queryKey: ['conversations', activeOrgId, activeWorkspaceId, 'folders'],
+    queryFn: () =>
+      api.get<{
+        counts: Partial<Record<InboxFolder, number>>;
+        labels: Array<{ name: string; count: number }>;
+      }>('/conversations/folders'),
+    enabled: Boolean(activeOrgId),
+  });
+  const folderCounts = foldersQuery.data?.counts ?? {};
+  const serverLabels = foldersQuery.data?.labels ?? [];
+  const allLabels = [
+    ...serverLabels,
+    ...labels
+      .filter((l) => !serverLabels.some((s) => s.name === l))
+      .map((name) => ({ name, count: 0 })),
+  ];
 
+  const rulesQuery = useQuery({
+    queryKey: ['conversations', activeOrgId, activeWorkspaceId, 'folder-rules'],
+    queryFn: () => api.get<FolderRule[]>('/conversations/folder-rules'),
+    enabled: Boolean(activeOrgId) && showFiltersBar,
+  });
+
+  const openFolder = (id: InboxFolder) => {
+    setFolder(id);
+    setActiveLabel(null);
+  };
+
+  const hasFilters =
+    Boolean(search) || Boolean(channelFilter) || replyFilter !== 'all' || timeFilter !== 'any';
+
+  const resetFilters = () => {
+    setSearch('');
+    setDebouncedSearch('');
+    setChannelFilter('');
+    setReplyFilter('all');
+    setTimeFilter('any');
+  };
+
+  const openFolderLabel = activeLabel
+    ? `label “${activeLabel}”`
+    : ([...PRIMARY_FOLDERS, ...SECONDARY_FOLDERS].find((f) => f.id === folder)?.label ??
+      'all folders');
+
+  // An opened thread stays open even if reading it removes it from the list (e.g. is:unread)
+  const activeConversationId = selectedId ?? conversations[0]?.id ?? null;
+  // A phone needs its whole screen for the opened thread
+  const hiddenWhileReading = selectedId ? 'max-lg:hidden' : '';
+
+  useEffect(
+    () => {
+      setSelectedId(null);
+      setCheckedIds(new Set());
+    },
+    [folder, activeLabel, debouncedSearch, channelFilter, replyFilter, timeFilter]
+  );
+
+  // "Always" must be chosen afresh for each conversation
+  useEffect(() => setMoveRule(''), [activeConversationId]);
+
+  // A live update can arrive before the delete response; don't refetch what was just deleted
+  const isDeleting = useIsMutating({ mutationKey: ['delete-forever'] }) > 0;
   const detailQuery = useQuery({
     queryKey: ['conversation', activeConversationId],
     queryFn: () => api.get<ConversationDetail>(`/conversations/${activeConversationId}`),
-    enabled: Boolean(activeConversationId),
+    enabled: Boolean(activeConversationId) && !isDeleting,
   });
 
   const teamQuery = useQuery({
@@ -284,31 +439,80 @@ export function InboxPage() {
     enabled: newConvOpen,
   });
 
-  const sendMessageMutation = useMutation({
-    mutationFn: () => {
-      if (composerMode === 'note') {
-        return api.post(`/conversations/${activeConversationId}/notes`, { content: draftText });
-      }
-      return api.post(`/conversations/${activeConversationId}/messages`, {
-        bodyText: draftText,
-        direction: composerMode === 'inbound' ? 'INBOUND' : 'OUTBOUND',
-      });
-    },
-    onSuccess: () => {
+  // An AI draft that says "you're booked" has to make that booking when it is sent
+  const [aiBooking, setAiBooking] = useState<{
+    conversationId: string;
+    approvalId: string;
+    meeting: MeetingProposal;
+  } | null>(null);
+  const draftBooking = aiBooking?.conversationId === activeConversationId ? aiBooking : null;
+  useEffect(() => {
+    // That text belongs to one customer and one booking, so it doesn't follow to the next thread
+    if (aiBooking && aiBooking.conversationId !== activeConversationId) {
       setDraftText('');
-      queryClient.invalidateQueries({ queryKey: ['conversation', activeConversationId] });
+      setAiBooking(null);
+    }
+  }, [aiBooking, activeConversationId]);
+
+  const sendMessageMutation = useMutation({
+    mutationFn: async (out: OutgoingMessage): Promise<{ unconfirmed?: boolean }> => {
+      if (out.approvalId) {
+        const res = await api.post<{
+          delivered: boolean;
+          deliveryNote?: string;
+          outcomeUnknown?: boolean;
+        }>(`/ai/approvals/${out.approvalId}/approve`, { editedReply: out.text });
+        if (res.delivered || res.outcomeUnknown) return { unconfirmed: res.outcomeUnknown };
+        throw new ApiClientError(
+          502,
+          'SEND_FAILED',
+          `The meeting is booked, but the reply was not sent. ${res.deliveryNote ?? ''}`
+        );
+      }
+      if (out.mode === 'note') {
+        await api.post(`/conversations/${out.conversationId}/notes`, { content: out.text });
+        return {};
+      }
+      const message = await api.post<{ deliveryStatus: string }>(
+        `/conversations/${out.conversationId}/messages`,
+        {
+          bodyText: out.text,
+          direction: out.mode === 'inbound' ? 'INBOUND' : 'OUTBOUND',
+          idempotencyKey: out.idempotencyKey,
+        }
+      );
+      return { unconfirmed: !['SENT', 'DELIVERED'].includes(message.deliveryStatus) };
+    },
+    onSuccess: ({ unconfirmed }, out) => {
+      setDraftText((text) => (text === out.text ? '' : text));
+      setAiBooking((b) => (b?.approvalId === out.approvalId ? null : b));
+      queryClient.invalidateQueries({ queryKey: ['meetings'] });
+      queryClient.invalidateQueries({ queryKey: ['conversation', out.conversationId] });
       queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      if (unconfirmed) {
+        pushToast({
+          title: 'Delivery not confirmed',
+          description: 'Check your Sent mail before sending it again.',
+          variant: 'warning',
+        });
+        return;
+      }
       pushToast({
         title:
-          composerMode === 'note'
+          out.mode === 'note'
             ? 'Internal note added'
-            : composerMode === 'inbound'
+            : out.mode === 'inbound'
               ? 'Inbound message recorded'
-              : 'Message sent',
+              : out.approvalId
+                ? 'Meeting booked and reply sent'
+                : 'Message sent',
         variant: 'success',
       });
     },
-    onError: (err) => {
+    onError: (err, out) => {
+      // A failed send is still recorded, so show it in the thread
+      queryClient.invalidateQueries({ queryKey: ['conversation', out.conversationId] });
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
       pushToast({
         title:
           err instanceof ApiClientError && err.code === 'CHANNEL_CONNECTION_REQUIRED'
@@ -320,6 +524,63 @@ export function InboxPage() {
     },
   });
 
+  // The same text in the same thread keeps its key, so pressing Send twice can't send two emails
+  const idempotencyKey = useMemo(
+    () => crypto.randomUUID(),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeConversationId, draftText]
+  );
+  const sendOut = sendMessageMutation.mutate;
+  const [outgoing, setOutgoing] = useState<OutgoingMessage | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState(UNDO_SECONDS);
+  const outgoingRef = useRef<OutgoingMessage | null>(null);
+  const holdMessage = (message: OutgoingMessage | null) => {
+    outgoingRef.current = message;
+    setOutgoing(message);
+    setSecondsLeft(UNDO_SECONDS);
+  };
+  const sendHeld = useCallback(() => {
+    const message = outgoingRef.current;
+    if (!message) return;
+    outgoingRef.current = null;
+    setOutgoing(null);
+    sendOut(message);
+  }, [sendOut]);
+  const handleSend = () => {
+    const text = draftText;
+    if (!activeConversationId || !text.trim()) return;
+    const message: OutgoingMessage = {
+      conversationId: activeConversationId,
+      text,
+      mode: composerMode,
+      idempotencyKey,
+      approvalId: composerMode === 'reply' ? draftBooking?.approvalId : undefined,
+    };
+    if (composerMode === 'reply') holdMessage(message);
+    else sendOut(message);
+  };
+
+  useEffect(() => {
+    if (!outgoing) return;
+    const tick = setInterval(() => setSecondsLeft((n) => Math.max(0, n - 1)), 1000);
+    const done = setTimeout(sendHeld, UNDO_SECONDS * 1000);
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      clearInterval(tick);
+      clearTimeout(done);
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [outgoing, sendHeld]);
+  // Opening another conversation or page means "done here", so the reply goes out straight away
+  useEffect(() => {
+    const held = outgoingRef.current;
+    if (!held || held.conversationId === activeConversationId) return;
+    setDraftText((text) => (text === held.text ? '' : text));
+    sendHeld();
+  }, [activeConversationId, sendHeld]);
+  useEffect(() => sendHeld, [sendHeld]);
+
   const updateConvMutation = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>
       api.patch(`/conversations/${activeConversationId}`, payload),
@@ -327,6 +588,151 @@ export function InboxPage() {
       queryClient.invalidateQueries({ queryKey: ['conversation', activeConversationId] });
       queryClient.invalidateQueries({ queryKey: ['conversations'] });
     },
+  });
+
+  const markReadMutation = useMutation({
+    mutationFn: (id: string) => api.patch(`/conversations/${id}`, { unreadCount: 0 }),
+    meta: { quiet: true },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['conversations'] }),
+  });
+
+  const openConversation = (c: ConversationListItem) => {
+    setSelectedId(c.id);
+    if (c.unreadCount > 0) markReadMutation.mutate(c.id);
+  };
+
+  // Links like /app/inbox?conversation=<id> open that thread. Runs after the reset effect above.
+  const linkedId = searchParams.get('conversation');
+  const { mutate: markRead } = markReadMutation;
+  useEffect(() => {
+    if (!linkedId) return;
+    setSelectedId(linkedId);
+    markRead(linkedId);
+    setSearchParams({}, { replace: true });
+  }, [linkedId, markRead, setSearchParams]);
+
+  const afterRemoval = (ids?: string[]) => {
+    setCheckedIds(new Set());
+    if (!ids || (activeConversationId && ids.includes(activeConversationId))) setSelectedId(null);
+    // Drop the rows at once, so the page never asks for a conversation that is gone
+    queryClient.setQueriesData<InfiniteData<ConversationListItem[]>>(
+      { queryKey: ['conversations', activeOrgId, activeWorkspaceId, 'list'] },
+      (data) =>
+        data && {
+          ...data,
+          pages: data.pages.map((page) => (ids ? page.filter((c) => !ids.includes(c.id)) : [])),
+        }
+    );
+    queryClient.invalidateQueries({ queryKey: ['conversations'] });
+  };
+  const removalFailed = (err: unknown) =>
+    pushToast({
+      title: 'Could not update conversations',
+      description: err instanceof ApiClientError ? err.message : 'Request failed',
+      variant: 'error',
+    });
+
+  const { data: mailboxes } = useMailboxes();
+  const [booking, setBooking] = useState(false);
+  const bulkMutation = useMutation({
+    mutationFn: (input: { ids: string[]; action: 'trash' | 'restore' }) =>
+      api.post<{ count: number }>('/conversations/bulk', input),
+    onSuccess: ({ count }, { ids, action }) => {
+      afterRemoval(ids);
+      pushToast({
+        title:
+          action === 'trash'
+            ? `${plural(count)} moved to Trash`
+            : `${plural(count)} restored to Inbox`,
+        variant: 'success',
+      });
+    },
+    onError: removalFailed,
+  });
+
+  const deleteForeverMutation = useMutation({
+    mutationKey: ['delete-forever'],
+    mutationFn: (input: PendingDelete) =>
+      api.post<{ count: number }>('/conversations/delete-forever', input),
+    onSuccess: ({ count }, input) => {
+      setPendingDelete(null);
+      afterRemoval('ids' in input ? input.ids : undefined);
+      pushToast({ title: `${plural(count)} deleted forever`, variant: 'success' });
+    },
+    onError: (err) => {
+      setPendingDelete(null);
+      removalFailed(err);
+    },
+  });
+
+  const autoReplyQuery = useQuery({
+    queryKey: ['auto-reply', activeOrgId, activeWorkspaceId],
+    queryFn: () => api.get<AutoReplyStatus>('/conversations/auto-reply'),
+    enabled: Boolean(activeOrgId),
+  });
+  const autoReply = autoReplyQuery.data;
+
+  const autoReplyMutation = useMutation({
+    mutationFn: (mode: AutoReplyStatus['mode']) =>
+      api.put<AutoReplyStatus>('/conversations/auto-reply', { mode }),
+    onSuccess: (status) => {
+      queryClient.setQueryData(['auto-reply', activeOrgId, activeWorkspaceId], status);
+      setAutoReplyOpen(false);
+      pushToast({
+        title:
+          status.mode === 'OFF'
+            ? 'Auto-reply is off'
+            : status.mode === 'SEND'
+              ? 'Auto-reply is on: replies send automatically'
+              : 'Auto-reply is on: replies wait for your approval',
+        variant: 'success',
+      });
+    },
+    onError: (err) =>
+      pushToast({
+        title: 'Could not change auto-reply',
+        description: err instanceof ApiClientError ? err.message : 'Request failed',
+        variant: 'error',
+      }),
+  });
+
+  const moveMutation = useMutation({
+    mutationFn: (input: { id: string; folder: MailFolder; always?: 'sender' | 'domain' }) =>
+      api.post<{ alsoMoved: number }>(`/conversations/${input.id}/move`, {
+        folder: input.folder,
+        always: input.always,
+      }),
+    onSuccess: (res, input) => {
+      setMoveRule('');
+      setSelectedId(null);
+      queryClient.invalidateQueries({ queryKey: ['conversation', input.id] });
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      pushToast({
+        title: `Moved to ${MAIL_FOLDER_LABELS[input.folder]}`,
+        description: input.always
+          ? `Future emails from this ${input.always} will go there too.${
+              res.alsoMoved ? ` ${res.alsoMoved} more moved now.` : ''
+            }`
+          : undefined,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Could not move conversation',
+        description: err instanceof ApiClientError ? err.message : 'Request failed',
+        variant: 'error',
+      });
+    },
+  });
+
+  const deleteRuleMutation = useMutation({
+    mutationFn: (id: string) => api.delete(`/conversations/folder-rules/${id}`),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      pushToast({ title: 'Folder rule removed', variant: 'success' });
+    },
+    onError: () => pushToast({ title: 'Could not remove rule', variant: 'error' }),
   });
 
   const assignMutation = useMutation({
@@ -371,14 +777,28 @@ export function InboxPage() {
       api.post<{
         draft: { draftText: string };
         autonomousOutcome: string;
+        approvalRequest: { id: string; proposedMeeting: MeetingProposal | null } | null;
       }>('/ai/replies/generate', { conversationId: activeConversationId }),
     onSuccess: (res) => {
-      setDraftText(res.draft.draftText);
-      setComposerMode('reply');
+      const sent = res.autonomousOutcome === 'SENT_AUTONOMOUSLY';
+      if (!sent) {
+        setDraftText(res.draft.draftText);
+        const { approvalRequest } = res;
+        setAiBooking(
+          approvalRequest?.proposedMeeting && activeConversationId
+            ? {
+                conversationId: activeConversationId,
+                approvalId: approvalRequest.id,
+                meeting: approvalRequest.proposedMeeting,
+              }
+            : null
+        );
+        setComposerMode('reply');
+      }
       queryClient.invalidateQueries({ queryKey: ['conversation', activeConversationId] });
       queryClient.invalidateQueries({ queryKey: ['conversations'] });
       pushToast({
-        title: `AI Reply generated (${res.autonomousOutcome.replace(/_/g, ' ')})`,
+        title: sent ? 'AI reply sent' : 'AI draft ready. Check it, then send',
         variant: 'success',
       });
     },
@@ -414,7 +834,7 @@ export function InboxPage() {
   const teamMembers = teamQuery.data?.members ?? [];
 
   return (
-    <div className="h-[calc(100vh-3.5rem)] flex bg-white overflow-hidden">
+    <div className="h-full flex bg-white overflow-hidden">
       {/* ==================== LEFT INBOX FOLDER RAIL ==================== */}
       <aside className="hidden md:flex flex-col w-[212px] shrink-0 border-r border-[#E5E7EB] bg-[#FAFAFA]">
         {/* Primary Folders */}
@@ -426,10 +846,7 @@ export function InboxPage() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setFolder(item.id);
-                  setActiveLabel(null);
-                }}
+                onClick={() => openFolder(item.id)}
                 className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors ${
                   active
                     ? 'bg-white text-[#111827] font-semibold border border-[#E5E7EB] shadow-[0_1px_2px_rgba(16,24,40,0.03)]'
@@ -438,6 +855,11 @@ export function InboxPage() {
               >
                 <Icon className="h-4 w-4 shrink-0 text-[#4B5563]" />
                 <span className="truncate">{item.label}</span>
+                {Boolean(folderCounts[item.id]) && (
+                  <span className="ml-auto text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                    {folderCounts[item.id]}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -481,9 +903,9 @@ export function InboxPage() {
             </div>
           )}
 
-          {labels.length > 0 && (
+          {allLabels.length > 0 && (
             <div className="space-y-0.5 mb-2">
-              {labels.map((lbl) => (
+              {allLabels.map(({ name: lbl, count }) => (
                 <button
                   key={lbl}
                   type="button"
@@ -496,6 +918,9 @@ export function InboxPage() {
                 >
                   <Tag className="h-3.5 w-3.5 text-[#9CA3AF]" />
                   <span className="truncate">{lbl}</span>
+                  {count > 0 && (
+                    <span className="ml-auto text-[11px] text-[#9CA3AF] tabular-nums">{count}</span>
+                  )}
                 </button>
               ))}
             </div>
@@ -522,10 +947,7 @@ export function InboxPage() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => {
-                  setFolder(item.id);
-                  setActiveLabel(null);
-                }}
+                onClick={() => openFolder(item.id)}
                 className={`w-full flex items-center gap-2.5 px-3 py-1.5 rounded-lg text-[13px] transition-colors ${
                   active
                     ? 'bg-white text-[#111827] font-semibold border border-[#E5E7EB]'
@@ -534,6 +956,11 @@ export function InboxPage() {
               >
                 <Icon className="h-3.5 w-3.5 shrink-0 text-[#6B7280]" />
                 <span className="truncate">{item.label}</span>
+                {Boolean(folderCounts[item.id]) && (
+                  <span className="ml-auto text-[11px] font-semibold text-[#6B7280] tabular-nums">
+                    {folderCounts[item.id]}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -542,181 +969,410 @@ export function InboxPage() {
 
       {/* ==================== RIGHT MAIN INBOX AREA ==================== */}
       <div className="flex-1 flex flex-col min-w-0 bg-white">
-        {/* Top Action Toolbar */}
-        <div className="px-4 py-2.5 border-b border-[#EFEFF2] flex flex-wrap items-center justify-between gap-2.5 bg-white">
-          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
-            {/* Search Input with "/" hint + Filters */}
-            <div className="flex items-center h-9 flex-1 min-w-[200px] max-w-[360px] rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] px-3 gap-2 focus-within:bg-white focus-within:border-[#111827] transition-colors">
-              <Search className="h-4 w-4 text-[#9CA3AF] shrink-0" />
-              <input
-                ref={searchRef}
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search messages..."
-                className="flex-1 min-w-0 bg-transparent text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none"
-              />
-              <kbd className="hidden sm:inline-flex items-center justify-center h-5 w-5 rounded border border-[#E5E7EB] bg-white text-[10px] font-mono text-[#6B7280]">
-                /
-              </kbd>
-              <button
-                type="button"
-                onClick={() => setShowFiltersBar((v) => !v)}
-                className={`inline-flex items-center gap-1 text-xs font-medium pl-2 border-l border-[#E5E7EB] transition-colors ${
-                  showFiltersBar ? 'text-[#111827]' : 'text-[#4B5563] hover:text-[#111827]'
-                }`}
-              >
-                <span>Filters</span>
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-              </button>
+        {/* Top Action Toolbar — clean 2-row alignment on desktop, 3-row stack on mobile */}
+        <div
+          className={`px-3.5 sm:px-4 py-2.5 border-b border-[#EFEFF2] space-y-2 bg-white ${hiddenWhileReading}`}
+        >
+          {/* Row 1: Search & Live status on left | Auto-reply, Focus/Split & Icons on right */}
+          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2">
+            {/* Compact top sub-row on mobile & tablet (< xl): Folder + Live + Quick controls */}
+            <div className="flex items-center justify-between gap-2 w-full xl:hidden">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <select
+                  aria-label="Folder"
+                  value={folder}
+                  onChange={(e) => openFolder(e.target.value as InboxFolder)}
+                  className="md:hidden h-8 rounded-xl border border-[#E5E7EB] bg-white px-2 text-xs font-semibold text-[#111827] max-w-[130px] truncate"
+                >
+                  {[...PRIMARY_FOLDERS, ...SECONDARY_FOLDERS].map(({ id, label }) => (
+                    <option key={id} value={id}>
+                      {label}
+                      {folderCounts[id] ? ` (${folderCounts[id]})` : ''}
+                    </option>
+                  ))}
+                </select>
+                <LiveStatus />
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(autoReply && autoReply.mode !== 'OFF')}
+                  disabled={!autoReply || autoReplyMutation.isPending}
+                  onClick={() =>
+                    autoReply?.mode === 'OFF' ? setAutoReplyOpen(true) : autoReplyMutation.mutate('OFF')
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border border-[#E5E7EB] bg-white text-xs font-medium text-[#111827] disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Bot className="h-3.5 w-3.5 text-[#059669]" />
+                  <span className="hidden sm:inline">Auto-reply</span>
+                  <span
+                    className={`relative h-4 w-7 rounded-full transition-colors ${
+                      autoReply && autoReply.mode !== 'OFF' ? 'bg-emerald-600' : 'bg-[#D1D5DB]'
+                    }`}
+                  >
+                    <span
+                      className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-white transition-transform ${
+                        autoReply && autoReply.mode !== 'OFF' ? 'translate-x-3' : ''
+                      }`}
+                    />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => listQuery.refetch()}
+                  title="Refresh inbox"
+                  className="h-8 w-8 rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] flex items-center justify-center"
+                >
+                  <RefreshCw className={`h-4 w-4 ${listQuery.isFetching ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/app/integrations')}
+                  title="Channel settings"
+                  className="h-8 w-8 rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] flex items-center justify-center"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
-            {/* Segmented Reply Filter */}
-            <div className="inline-flex items-center rounded-xl bg-[#F3F4F6] p-0.5 text-xs">
-              {[
-                { id: 'all' as const, label: 'All' },
-                { id: 'needs_reply' as const, label: 'Needs reply' },
-                { id: 'waiting_on_lead' as const, label: 'Waiting on lead' },
-              ].map((opt) => (
+            {/* Left side on xl+ (full width on < xl): Search + Live pills */}
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <div className="flex items-center h-9 w-full xl:flex-1 xl:max-w-[440px] rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 gap-2 focus-within:bg-white focus-within:border-[#10B981] focus-within:ring-2 focus-within:ring-[#10B981]/15 transition-all">
+                <Search className="h-4 w-4 text-[#94A3B8] shrink-0" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Try: unread from acme last 7 days"
+                  aria-label="Search conversations"
+                  className="flex-1 min-w-0 bg-transparent text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none"
+                />
+                <kbd className="hidden sm:inline-flex items-center justify-center h-5 w-5 rounded border border-[#E2E8F0] bg-white text-[10px] font-mono text-[#64748B]">
+                  /
+                </kbd>
                 <button
-                  key={opt.id}
                   type="button"
-                  onClick={() => setReplyFilter(opt.id)}
-                  className={`px-2.5 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                    replyFilter === opt.id
-                      ? 'bg-white text-[#111827] shadow-sm'
-                      : 'text-[#6B7280] hover:text-[#111827]'
+                  onClick={() => setShowFiltersBar((v) => !v)}
+                  className={`inline-flex items-center gap-1 text-xs font-medium pl-2 border-l border-[#E2E8F0] shrink-0 transition-colors ${
+                    showFiltersBar ? 'text-[#059669]' : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
                 >
-                  {opt.label}
+                  <span>Filters</span>
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
                 </button>
-              ))}
+              </div>
+
+              <div className="hidden xl:flex items-center gap-1.5 shrink-0">
+                <LiveStatus />
+              </div>
             </div>
 
-            {/* Date Filter */}
-            <div className="relative inline-flex items-center h-9 rounded-xl border border-[#E5E7EB] bg-white px-2.5 gap-1.5">
-              <Calendar className="h-3.5 w-3.5 text-[#6B7280]" />
-              <select
-                aria-label="Time filter"
-                value={timeFilter}
-                onChange={(e) => setTimeFilter(e.target.value as typeof timeFilter)}
-                className="bg-transparent text-xs font-medium text-[#111827] focus:outline-none pr-1"
+            {/* Right side on xl+: Auto-reply + Focus/Split + Utility Icons */}
+            <div className="hidden xl:flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(autoReply && autoReply.mode !== 'OFF')}
+                disabled={!autoReply || autoReplyMutation.isPending}
+                onClick={() =>
+                  autoReply?.mode === 'OFF' ? setAutoReplyOpen(true) : autoReplyMutation.mutate('OFF')
+                }
+                className="inline-flex items-center gap-2 h-9 px-3 rounded-xl border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-xs font-medium text-[#0F172A] transition-colors disabled:opacity-60 whitespace-nowrap"
               >
-                <option value="any">Any time</option>
-                <option value="today">Today</option>
-                <option value="7d">Last 7 days</option>
-                <option value="30d">Last 30 days</option>
-              </select>
+                <Bot className="h-3.5 w-3.5 text-[#059669]" />
+                <span>Auto-reply</span>
+                {autoReply?.mode === 'DRAFT' && (
+                  <span className="text-[#64748B] font-normal">needs approval</span>
+                )}
+                <span
+                  className={`relative h-4 w-7 rounded-full transition-colors ${
+                    autoReply && autoReply.mode !== 'OFF' ? 'bg-emerald-600' : 'bg-[#CBD5E1]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 h-3 w-3 rounded-full bg-white transition-transform ${
+                      autoReply && autoReply.mode !== 'OFF' ? 'translate-x-3' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+
+              <div className="inline-flex items-center rounded-xl bg-[#F1F5F9] p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('focus')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
+                    layoutMode === 'focus'
+                      ? 'bg-white text-[#0F172A] shadow-sm'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <Maximize2 className="h-3 w-3" />
+                  Focus
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLayoutMode('split')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
+                    layoutMode === 'split'
+                      ? 'bg-white text-[#0F172A] shadow-sm'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <Columns2 className="h-3 w-3" />
+                  Split
+                </button>
+              </div>
+
+              <div className="flex items-center gap-0.5 pl-1 border-l border-[#E2E8F0]">
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen((v) => !v)}
+                  title="Keyboard shortcuts"
+                  className="h-8 w-8 rounded-lg text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] flex items-center justify-center transition-colors"
+                >
+                  <Keyboard className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => listQuery.refetch()}
+                  title="Refresh inbox"
+                  className="h-8 w-8 rounded-lg text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] flex items-center justify-center transition-colors"
+                >
+                  <RefreshCw className={`h-4 w-4 ${listQuery.isFetching ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/app/integrations')}
+                  title="Channel settings"
+                  className="h-8 w-8 rounded-lg text-[#475569] hover:bg-[#F1F5F9] hover:text-[#0F172A] flex items-center justify-center transition-colors"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Row 2: Reply Filters + Custom Time Select + New Thread */}
+          <div className="flex items-center justify-between gap-2 overflow-x-auto pb-0.5 -mx-0.5 px-0.5">
+            <div className="flex items-center gap-2 shrink-0">
+              {/* Segmented Reply Filter */}
+              <div className="inline-flex items-center rounded-xl bg-[#F1F5F9] p-0.5 text-xs shrink-0">
+                {[
+                  { id: 'all' as const, label: 'All' },
+                  { id: 'needs_reply' as const, label: 'Needs reply' },
+                  { id: 'waiting_on_lead' as const, label: 'Waiting on lead' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setReplyFilter(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                      replyFilter === opt.id
+                        ? 'bg-white text-[#0F172A] shadow-sm'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Clean Custom Date Filter (no native grey box) */}
+              <div className="relative inline-flex items-center h-8 rounded-xl border border-[#E2E8F0] bg-white hover:border-[#CBD5E1] px-2.5 gap-1.5 shrink-0 transition-colors">
+                <Calendar className="h-3.5 w-3.5 text-[#64748B] pointer-events-none shrink-0" />
+                <select
+                  aria-label="Time filter"
+                  value={timeFilter}
+                  onChange={(e) => setTimeFilter(e.target.value as typeof timeFilter)}
+                  className="appearance-none bg-transparent text-xs font-medium text-[#0F172A] focus:outline-none pr-4 cursor-pointer"
+                >
+                  <option value="any">Any time</option>
+                  <option value="1">Last 24 hours</option>
+                  <option value="7">Last 7 days</option>
+                  <option value="30">Last 30 days</option>
+                </select>
+                <ChevronDown className="h-3.5 w-3.5 text-[#64748B] pointer-events-none absolute right-2" />
+              </div>
             </div>
 
-            {/* View Imports / New Conversation */}
+            {/* New Thread Action */}
             <button
               type="button"
               onClick={() => setNewConvOpen(true)}
-              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F8F9FB] text-xs font-medium text-[#111827] transition-colors"
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs font-semibold text-white whitespace-nowrap shrink-0 shadow-sm transition-colors"
             >
-              <History className="h-3.5 w-3.5 text-[#4B5563]" />
+              <Plus className="h-3.5 w-3.5" />
               <span>New thread</span>
-            </button>
-          </div>
-
-          {/* Right Toolbar Controls: Focus/Split + Utility Icons */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="inline-flex items-center rounded-xl bg-[#F3F4F6] p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setLayoutMode('focus')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
-                  layoutMode === 'focus'
-                    ? 'bg-white text-[#111827] shadow-sm'
-                    : 'text-[#6B7280] hover:text-[#111827]'
-                }`}
-              >
-                <Maximize2 className="h-3 w-3" />
-                Focus
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutMode('split')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium transition-colors ${
-                  layoutMode === 'split'
-                    ? 'bg-white text-[#111827] shadow-sm'
-                    : 'text-[#6B7280] hover:text-[#111827]'
-                }`}
-              >
-                <Columns2 className="h-3 w-3" />
-                Split
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen((v) => !v)}
-              title="Keyboard shortcuts"
-              className="h-8 w-8 rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] flex items-center justify-center transition-colors"
-            >
-              <Keyboard className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => listQuery.refetch()}
-              title="Refresh inbox"
-              className="h-8 w-8 rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] flex items-center justify-center transition-colors"
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${listQuery.isFetching ? 'animate-spin' : ''}`}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/app/integrations')}
-              title="Channel settings"
-              className="h-8 w-8 rounded-lg text-[#4B5563] hover:bg-[#F3F4F6] hover:text-[#111827] flex items-center justify-center transition-colors"
-            >
-              <MoreHorizontal className="h-4 w-4" />
             </button>
           </div>
         </div>
 
+        {/* How the search was understood; each part can be removed */}
+        {searchTerms.length > 0 && (
+          <div className="px-4 py-2 border-b border-[#EFEFF2] flex flex-wrap items-center gap-1.5 text-xs">
+            {searchTerms.map((term, i) => (
+              <span
+                key={`${i}-${term.kind}-${term.value}`}
+                className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full bg-[#F3F4F6] border border-[#E5E7EB] text-[#374151]"
+              >
+                {describeInboxTerm(term)}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = formatInboxQuery(searchTerms.filter((_, j) => j !== i));
+                    setSearch(next);
+                    setDebouncedSearch(next);
+                  }}
+                  aria-label={`Remove filter ${describeInboxTerm(term)}`}
+                  className="text-[#9CA3AF] hover:text-[#111827]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         {/* Optional Expanded Filter Strip */}
         {showFiltersBar && (
-          <div className="px-4 py-2 border-b border-[#EFEFF2] bg-[#FAFAFB] flex flex-wrap items-center gap-2 text-xs">
-            <span className="text-[#6B7280] font-medium">Quick views:</span>
-            {['all', 'pending_approvals', 'escalated', 'archived'].map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => setFolder(f as PrimaryFolder)}
-                className={`px-2.5 py-1 rounded-full border transition-colors ${
-                  folder === f
-                    ? 'bg-[#111827] text-white border-[#111827]'
-                    : 'bg-white text-[#4B5563] border-[#E5E7EB] hover:border-[#D1D5DB]'
-                }`}
-              >
-                {f.replace(/_/g, ' ')}
-              </button>
-            ))}
-            {(search || channelFilter || replyFilter !== 'all' || timeFilter !== 'any') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch('');
-                  setChannelFilter('');
-                  setReplyFilter('all');
-                  setTimeFilter('any');
-                  setFolder('all');
-                }}
-                className="ml-auto text-xs font-medium text-[#111827] hover:underline"
-              >
-                Reset filters
-              </button>
+          <div className="px-4 py-2.5 border-b border-[#EFEFF2] bg-[#FAFAFB] space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[#6B7280] font-medium">Folders:</span>
+              {[...PRIMARY_FOLDERS, ...SECONDARY_FOLDERS].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => openFolder(f.id)}
+                  className={`px-2.5 py-1 rounded-full border transition-colors ${
+                    folder === f.id && !activeLabel
+                      ? 'bg-[#111827] text-white border-[#111827]'
+                      : 'bg-white text-[#4B5563] border-[#E5E7EB] hover:border-[#D1D5DB]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="ml-auto text-xs font-medium text-[#111827] hover:underline"
+                >
+                  Reset filters
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[#6B7280] font-medium">Replies:</span>
+              {REPLY_GROUPS.map(({ value, label }) => {
+                const isGroup = (t: { kind: string; value: string }) =>
+                  t.kind === 'intent' && REPLY_GROUPS.some((g) => g.value === t.value);
+                const active = searchTerms.some((t) => isGroup(t) && t.value === value && !t.negate);
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => {
+                      const rest = parseInboxQuery(search).filter((t) => !isGroup(t));
+                      const next = formatInboxQuery(
+                        active ? rest : [...rest, { kind: 'intent', value, negate: false }]
+                      );
+                      setSearch(next);
+                      setDebouncedSearch(next);
+                    }}
+                    className={`px-2.5 py-1 rounded-full border transition-colors ${
+                      active
+                        ? 'bg-[#111827] text-white border-[#111827]'
+                        : 'bg-white text-[#4B5563] border-[#E5E7EB] hover:border-[#D1D5DB]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            <SavedViews
+              current={{
+                folder,
+                label: activeLabel,
+                search: search.trim(),
+                channel: channelFilter,
+                reply: replyFilter,
+                within: timeFilter,
+              }}
+              onOpen={(view) => {
+                setFolder(view.folder);
+                setActiveLabel(view.label);
+                setSearch(view.search);
+                setDebouncedSearch(view.search);
+                setChannelFilter(view.channel);
+                setReplyFilter(view.reply);
+                setTimeFilter(view.within);
+              }}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[#6B7280] font-medium">Add to search:</span>
+              {[
+                'is:unread',
+                'has:attachment',
+                'from:',
+                'subject:',
+                'newer_than:7d',
+                'intent:pricing',
+                'priority:high',
+                'assigned:me',
+                '-in:promotions',
+              ].map((op) => (
+                <button
+                  key={op}
+                  type="button"
+                  onClick={() => {
+                    setSearch((prev) => `${prev.trim()} ${op}`.trim());
+                    searchRef.current?.focus();
+                  }}
+                  className="px-2 py-0.5 rounded-md border border-[#E5E7EB] bg-white font-mono text-[11px] text-[#4B5563] hover:border-[#D1D5DB]"
+                >
+                  {op}
+                </button>
+              ))}
+            </div>
+            {(rulesQuery.data?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[#6B7280] font-medium">Your folder rules:</span>
+                {rulesQuery.data!.map((rule) => (
+                  <span
+                    key={rule.id}
+                    className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-full bg-white border border-[#E5E7EB] text-[#374151]"
+                  >
+                    {rule.matchType === 'DOMAIN' ? `@${rule.value}` : rule.value} →{' '}
+                    {MAIL_FOLDER_LABELS[rule.folder]}
+                    <button
+                      type="button"
+                      disabled={deleteRuleMutation.isPending}
+                      onClick={() => deleteRuleMutation.mutate(rule.id)}
+                      aria-label={`Remove rule for ${rule.value}`}
+                      className="text-[#9CA3AF] hover:text-[#111827]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
             )}
           </div>
         )}
 
         {/* Channel Tab Bar */}
-        <div className="px-4 border-b border-[#E5E7EB] flex items-center justify-between gap-3 bg-white">
-          <div className="flex items-center">
+        <div
+          className={`px-3 sm:px-4 border-b border-[#E5E7EB] flex items-center justify-between gap-3 bg-white overflow-x-auto ${hiddenWhileReading}`}
+        >
+          <div className="flex items-center shrink-0">
             {[
               { id: '' as const, label: 'All', icon: 'all' },
               { id: 'email' as const, label: 'Email', icon: 'email' },
@@ -729,7 +1385,7 @@ export function InboxPage() {
                   key={tab.id || 'all'}
                   type="button"
                   onClick={() => setChannelFilter(tab.id)}
-                  className={`relative px-4 py-2.5 text-xs font-medium flex items-center gap-1.5 border-r border-[#F1F3F6] transition-colors ${
+                  className={`relative px-3 sm:px-4 py-2.5 text-xs font-medium flex items-center gap-1.5 border-r border-[#F1F3F6] whitespace-nowrap shrink-0 transition-colors ${
                     active
                       ? 'text-[#111827] font-semibold bg-white'
                       : 'text-[#6B7280] hover:text-[#111827] hover:bg-[#FAFAFB]'
@@ -764,11 +1420,11 @@ export function InboxPage() {
           </div>
 
           {/* Right Quick Filter Pills */}
-          <div className="hidden sm:flex items-center gap-2 py-1.5">
+          <div className="hidden xl:flex items-center gap-2 py-1.5 shrink-0 whitespace-nowrap">
             <button
               type="button"
               onClick={() =>
-                setFolder(folder === 'pending_approvals' ? 'all' : 'pending_approvals')
+                openFolder(folder === 'pending_approvals' ? 'inbox' : 'pending_approvals')
               }
               className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-xs font-medium transition-colors ${
                 folder === 'pending_approvals'
@@ -781,7 +1437,7 @@ export function InboxPage() {
             </button>
             <button
               type="button"
-              onClick={() => setFolder(folder === 'escalated' ? 'all' : 'escalated')}
+              onClick={() => openFolder(folder === 'escalated' ? 'inbox' : 'escalated')}
               className={`inline-flex items-center gap-1.5 h-7 px-3 rounded-full border text-xs font-medium transition-colors ${
                 folder === 'escalated'
                   ? 'border-[#111827] bg-[#111827] text-white'
@@ -794,6 +1450,71 @@ export function InboxPage() {
           </div>
         </div>
 
+        {(checkedIds.size > 0 ||
+          (conversations.length > 0 && !activeLabel && (folder === 'trash' || folder === 'spam'))) && (
+          <div className="px-4 py-2 border-b border-[#E5E7EB] bg-[#FAFAFB] flex flex-wrap items-center gap-2 text-xs">
+            {checkedIds.size > 0 ? (
+              <>
+                <span className="font-medium text-[#111827]">{checkedIds.size} selected</span>
+                <button
+                  type="button"
+                  onClick={() => setCheckedIds(new Set(conversations.map((c) => c.id).slice(0, 200)))}
+                  className="text-[#4B5563] hover:text-[#111827] hover:underline"
+                >
+                  Select all shown
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCheckedIds(new Set())}
+                  className="text-[#4B5563] hover:text-[#111827] hover:underline"
+                >
+                  Clear
+                </button>
+                <div className="ml-auto flex items-center gap-2">
+                  {folder === 'trash' || folder === 'spam' ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={bulkMutation.isPending}
+                        onClick={() =>
+                          bulkMutation.mutate({ ids: [...checkedIds], action: 'restore' })
+                        }
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" /> Move to Inbox
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => setPendingDelete({ ids: [...checkedIds] })}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" /> Delete forever
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={bulkMutation.isPending}
+                      onClick={() => bulkMutation.mutate({ ids: [...checkedIds], action: 'trash' })}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" /> Delete
+                    </Button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPendingDelete({ all: folder === 'spam' ? 'SPAM' : 'TRASH' })}
+                className="ml-auto inline-flex items-center gap-1 font-medium text-[#4B5563] hover:text-[#111827]"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Empty {folder === 'spam' ? 'Spam' : 'Trash'}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* ==================== MAIN CONVERSATION BODY ==================== */}
         {listQuery.isLoading ? (
           <div className="flex-1 p-6 space-y-3">
@@ -801,33 +1522,76 @@ export function InboxPage() {
             <Skeleton className="h-16 w-full" />
             <Skeleton className="h-16 w-full" />
           </div>
-        ) : filteredConversations.length === 0 ? (
-          /* Clean Empty State matching screenshot */
+        ) : listQuery.isError ? (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+            <AlertTriangle className="h-10 w-10 text-[#9CA3AF] stroke-[1.5] mb-3" />
+            <p className="text-sm font-medium text-[#6B7280]">Could not load conversations</p>
+            <Button size="sm" variant="secondary" onClick={() => listQuery.refetch()} className="mt-3">
+              Try again
+            </Button>
+          </div>
+        ) : conversations.length === 0 && !selectedId ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
             <Mail className="h-10 w-10 text-[#9CA3AF] stroke-[1.5] mb-3" />
-            <p className="text-sm font-medium text-[#6B7280]">No conversations found</p>
+            <p className="text-sm font-medium text-[#6B7280]">
+              {hasFilters ? `No matches in ${openFolderLabel}` : `Nothing in ${openFolderLabel}`}
+            </p>
+            {hasFilters && (
+              <div className="flex items-center gap-2 mt-3">
+                {folder !== 'anywhere' && !searchTerms.some((t) => t.kind === 'folder') && (
+                  <Button size="sm" variant="secondary" onClick={() => openFolder('anywhere')}>
+                    Search all folders
+                  </Button>
+                )}
+                <Button size="sm" variant="secondary" onClick={resetFilters}>
+                  Reset filters
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="flex-1 flex min-h-0 overflow-hidden">
             {/* Thread List Pane */}
             <div
               className={`${
-                layoutMode === 'focus' && selectedId ? 'hidden' : 'flex'
+                !selectedId ? 'flex' : layoutMode === 'focus' ? 'hidden' : 'hidden xl:flex'
               } flex-col ${
-                layoutMode === 'split' ? 'w-full lg:w-[340px] border-r border-[#E5E7EB]' : 'w-full'
+                layoutMode === 'split' ? 'w-full xl:w-[340px] border-r border-[#E5E7EB]' : 'w-full'
               } overflow-y-auto shrink-0`}
             >
-              {filteredConversations.map((c) => {
+              {conversations.map((c) => {
                 const isSelected = c.id === activeConversationId;
                 const fullName = `${c.contact.firstName} ${c.contact.lastName ?? ''}`.trim();
                 return (
-                  <button
+                  <div
                     key={c.id}
-                    type="button"
-                    onClick={() => setSelectedId(c.id)}
-                    className={`w-full text-left px-4 py-3.5 border-b border-[#F1F3F6] transition-colors ${
-                      isSelected ? 'bg-[#F8F9FB]' : 'hover:bg-[#FAFAFB]'
+                    className={`flex items-start border-b border-[#F1F3F6] border-l-2 transition-colors ${
+                      isSelected
+                        ? 'border-l-[#10B981] bg-[#ECFDF5]/45'
+                        : checkedIds.has(c.id)
+                          ? 'border-l-transparent bg-[#F8FAFC]'
+                          : 'border-l-transparent hover:bg-[#F8FAFC]'
                     }`}
+                  >
+                    <label className="pl-3 pr-1 pt-5 pb-5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select conversation with ${fullName}`}
+                        checked={checkedIds.has(c.id)}
+                        onChange={() =>
+                          setCheckedIds((prev) => {
+                            const next = new Set(prev);
+                            if (!next.delete(c.id) && next.size < 200) next.add(c.id);
+                            return next;
+                          })
+                        }
+                        className="block h-3.5 w-3.5 accent-[#111827]"
+                      />
+                    </label>
+                  <button
+                    type="button"
+                    onClick={() => openConversation(c)}
+                    className="flex-1 min-w-0 text-left pl-1.5 pr-4 py-3.5"
                   >
                     <div className="flex items-start gap-2.5">
                       <ContactAvatar
@@ -856,15 +1620,22 @@ export function InboxPage() {
                           {c.contact.company ?? c.contact.email}
                         </p>
                         <p className="text-xs text-[#4B5563] line-clamp-1 mt-1">
-                          {c.latestMessage?.bodyText ?? c.subject ?? 'No messages yet'}
+                          {decodeHtmlEntities(
+                            c.latestMessage?.bodyText ?? c.subject ?? 'No messages yet'
+                          )}
                         </p>
                         <div className="flex items-center justify-between gap-2 mt-2">
                           <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[#6B7280]">
                             <Mail className="h-3 w-3" /> {c.channel}
                           </span>
                           <div className="flex items-center gap-1.5">
+                            {c.folder !== 'INBOX' && c.folder.toLowerCase() !== folder && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[10px] text-[#6B7280]">
+                                {MAIL_FOLDER_LABELS[c.folder]}
+                              </span>
+                            )}
                             {c.unreadCount > 0 && (
-                              <span className="h-2 w-2 rounded-full bg-[#111827]" />
+                              <span className="h-2 w-2 rounded-full bg-[#10B981]" />
                             )}
                             <StatusBadge status={c.status} />
                           </div>
@@ -872,47 +1643,121 @@ export function InboxPage() {
                       </div>
                     </div>
                   </button>
+                  </div>
                 );
               })}
+              {listQuery.hasNextPage && (
+                <button
+                  type="button"
+                  disabled={listQuery.isFetchingNextPage}
+                  onClick={() => listQuery.fetchNextPage()}
+                  className="py-3 text-xs font-medium text-[#4B5563] hover:text-[#111827]"
+                >
+                  {listQuery.isFetchingNextPage ? 'Loading...' : 'Load more'}
+                </button>
+              )}
             </div>
 
             {/* Reading & Reply Pane */}
             {detail && (layoutMode === 'split' || selectedId) && (
-              <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-white">
+              <div
+                className={`flex-1 flex-col min-w-0 overflow-hidden bg-white ${
+                  // Phones & narrow tablets show either the list or the opened thread
+                  selectedId ? 'flex' : 'hidden xl:flex'
+                }`}
+              >
                 {/* Thread Header */}
-                <div className="px-5 py-3 border-b border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {layoutMode === 'focus' && (
+                <div className="border-b border-[#E5E7EB] bg-white">
+                  {/* Primary Row: Subject + Primary Actions */}
+                  <div className="px-4 sm:px-5 py-3 flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       <button
                         type="button"
+                        aria-label="Back to the list"
                         onClick={() => setSelectedId(null)}
-                        className="p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6]"
+                        className={`p-1.5 rounded-lg text-[#6B7280] hover:bg-[#F3F4F6] shrink-0 ${
+                          layoutMode === 'focus' ? '' : 'lg:hidden'
+                        }`}
                       >
                         <ArrowLeft className="h-4 w-4" />
                       </button>
-                    )}
-                    <ContactAvatar
-                      firstName={detail.contact.firstName}
-                      lastName={detail.contact.lastName}
-                      size="sm"
-                    />
-                    <div className="min-w-0">
-                      <h2 className="text-sm font-semibold text-[#111827] truncate">
-                        {detail.subject ??
-                          `${detail.contact.firstName} ${detail.contact.lastName ?? ''}`}
-                      </h2>
-                      <p className="text-[11px] text-[#6B7280] truncate">
-                        {detail.contact.email} · {detail.channel.toUpperCase()}
-                      </p>
+                      <ContactAvatar
+                        firstName={detail.contact.firstName}
+                        lastName={detail.contact.lastName}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <h2 className="text-sm font-display font-bold text-[#0F172A] truncate">
+                          {decodeHtmlEntities(
+                            detail.subject ??
+                              `${detail.contact.firstName} ${detail.contact.lastName ?? ''}`
+                          )}
+                        </h2>
+                        <p className="text-[11px] text-[#64748B] truncate mt-0.5">
+                          {detail.contact.email} · {detail.channel.toUpperCase()}
+                          {detail.folderReason ? ` · ${detail.folderReason}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setBooking(true)}
+                        className="h-8 rounded-lg border-[#E2E8F0] hover:border-[#10B981]/50"
+                      >
+                        <Calendar className="h-3.5 w-3.5 text-[#059669]" />
+                        <span className="hidden sm:inline">Book meeting</span>
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        title={detail.status === 'ARCHIVED' ? 'Unarchive' : 'Archive'}
+                        className="h-8 w-8 px-0 rounded-lg border-[#E2E8F0]"
+                        onClick={() =>
+                          updateConvMutation.mutate({
+                            status: detail.status === 'ARCHIVED' ? 'OPEN' : 'ARCHIVED',
+                          })
+                        }
+                      >
+                        <Archive className="h-3.5 w-3.5 text-[#475569]" />
+                      </Button>
+                      {detail.folder === 'TRASH' && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={bulkMutation.isPending}
+                          onClick={() => bulkMutation.mutate({ ids: [detail.id], action: 'restore' })}
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" /> Restore
+                        </Button>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        aria-label={detail.folder === 'TRASH' ? 'Delete forever' : 'Delete conversation'}
+                        title={detail.folder === 'TRASH' ? 'Delete forever' : 'Delete'}
+                        disabled={bulkMutation.isPending}
+                        className="h-8 w-8 px-0 rounded-lg border-[#E2E8F0] hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                        onClick={() =>
+                          detail.folder === 'TRASH'
+                            ? setPendingDelete({ ids: [detail.id] })
+                            : bulkMutation.mutate({ ids: [detail.id], action: 'trash' })
+                        }
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 flex-wrap">
+                  {/* Secondary Metadata Bar: Single scrollable row on mobile, wraps cleanly on sm+ */}
+                  <div className="px-3.5 sm:px-5 py-2 bg-[#F8FAFC] border-t border-[#F1F5F9] flex items-center gap-2 flex-nowrap overflow-x-auto sm:flex-wrap">
                     <select
                       aria-label="Conversation status"
                       value={detail.status}
                       onChange={(e) => updateConvMutation.mutate({ status: e.target.value })}
-                      className="h-8 rounded-lg border border-[#E5E7EB] bg-white px-2 text-xs text-[#374151]"
+                      className="h-7 shrink-0 rounded-lg border border-[#E2E8F0] bg-white px-2 text-[11px] font-medium text-[#334155] focus:outline-none focus:border-[#10B981]"
                     >
                       {LIFECYCLE_STATUSES.map((s) => (
                         <option key={s} value={s}>
@@ -920,30 +1765,56 @@ export function InboxPage() {
                         </option>
                       ))}
                     </select>
-                    <UserAssignmentDropdown
-                      members={teamMembers}
-                      value={detail.assignedToId}
-                      onChange={(uid) => assignMutation.mutate(uid)}
-                    />
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() =>
-                        updateConvMutation.mutate({
-                          status: detail.status === 'ARCHIVED' ? 'OPEN' : 'ARCHIVED',
-                        })
-                      }
-                    >
-                      <Archive className="h-3.5 w-3.5" />
-                    </Button>
+                    <div className="inline-flex items-center h-7 shrink-0 rounded-lg border border-[#E2E8F0] bg-white text-[11px] font-medium text-[#334155]">
+                      {detail.channel === 'email' && (
+                        <select
+                          aria-label="Apply move to"
+                          value={moveRule}
+                          onChange={(e) => setMoveRule(e.target.value as typeof moveRule)}
+                          className="h-full bg-transparent px-2 border-r border-[#E2E8F0] focus:outline-none"
+                        >
+                          <option value="">Just this one</option>
+                          <option value="sender">Always for this sender</option>
+                          <option value="domain">
+                            Always for @{detail.contact.email.split('@').pop()}
+                          </option>
+                        </select>
+                      )}
+                      <select
+                        aria-label="Move to folder"
+                        value={detail.folder}
+                        disabled={moveMutation.isPending}
+                        onChange={(e) =>
+                          moveMutation.mutate({
+                            id: detail.id,
+                            folder: e.target.value as MailFolder,
+                            always: moveRule || undefined,
+                          })
+                        }
+                        className="h-full bg-transparent px-2 focus:outline-none"
+                      >
+                        {Object.entries(MAIL_FOLDER_LABELS).map(([id, label]) => (
+                          <option key={id} value={id}>
+                            {id === detail.folder ? label : `Move to ${label}`}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="shrink-0">
+                      <UserAssignmentDropdown
+                        members={teamMembers}
+                        value={detail.assignedToId}
+                        onChange={(uid) => assignMutation.mutate(uid)}
+                      />
+                    </div>
                   </div>
                 </div>
 
                 {/* Messages + Right Details Split */}
                 <div className="flex-1 flex min-h-0 overflow-hidden">
                   {/* Message Stream + Composer */}
-                  <div className="flex-1 flex flex-col min-w-0">
-                    <div className="flex-1 overflow-y-auto p-5 space-y-3">
+                  <div className="flex-1 flex flex-col min-w-0 bg-[#F8FAFC]">
+                    <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
                       {!detail.channelConnection.connected && (
                         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-900">
                           <span className="flex items-center gap-2">
@@ -961,31 +1832,111 @@ export function InboxPage() {
 
                       {detail.messages.map((m) => {
                         const isOutbound = m.direction === 'OUTBOUND';
+                        const isAi = m.senderType === 'AI_AGENT';
+                        const contactLabel =
+                          `${detail.contact.firstName} ${detail.contact.lastName ?? ''}`.trim() ||
+                          detail.contact.email;
+                        const senderLabel = isOutbound
+                          ? isAi
+                            ? 'Neqtra AI'
+                            : m.senderUser?.fullName || 'You'
+                          : contactLabel;
+                        const { main, quoted } = splitQuotedReply(m.bodyText);
+
                         return (
                           <div
                             key={m.id}
-                            className={`flex ${isOutbound ? 'justify-end' : 'justify-start'}`}
+                            className={`flex flex-col ${isOutbound ? 'items-end' : 'items-start'}`}
                           >
+                            {/* Clear Sender / Receiver Identification Label */}
                             <div
-                              className={`max-w-[78%] rounded-2xl px-4 py-3 text-xs leading-relaxed ${
-                                isOutbound
-                                  ? 'bg-[#111827] text-white'
-                                  : 'bg-[#F3F4F6] text-[#111827]'
+                              className={`flex items-center gap-1.5 mb-1 px-1 text-[10px] font-semibold ${
+                                isOutbound ? 'flex-row-reverse' : 'flex-row'
                               }`}
                             >
-                              <p className="whitespace-pre-wrap">{m.bodyText}</p>
+                              {isOutbound ? (
+                                isAi ? (
+                                  <span className="inline-flex items-center gap-1 text-[#059669]">
+                                    <Bot className="h-3 w-3" />
+                                    {senderLabel}
+                                  </span>
+                                ) : (
+                                  <span className="text-[#475569]">{senderLabel}</span>
+                                )
+                              ) : (
+                                <>
+                                  <span className="text-[#1E40AF]">{senderLabel}</span>
+                                  <span className="rounded-full bg-[#EFF6FF] border border-[#BFDBFE] px-1.5 py-0.2 text-[9px] font-semibold text-[#1D4ED8]">
+                                    Lead
+                                  </span>
+                                </>
+                              )}
+                            </div>
+
+                            {/* Color-Coded Message Bubble */}
+                            <div
+                              className={`max-w-[85%] sm:max-w-[80%] px-3.5 sm:px-4 py-2.5 sm:py-3 text-xs leading-relaxed ${
+                                isOutbound
+                                  ? isAi
+                                    ? 'rounded-2xl rounded-tr-sm bg-[#059669] text-white shadow-[0_6px_18px_-6px_rgba(5,150,105,0.45)]'
+                                    : 'rounded-2xl rounded-tr-sm bg-[#0F172A] text-white shadow-sm'
+                                  : 'rounded-2xl rounded-tl-sm bg-[#EFF6FF] text-[#0F172A] border border-[#BFDBFE] shadow-[0_1px_3px_rgba(37,99,235,0.06)]'
+                              }`}
+                            >
+                              <p className="whitespace-pre-wrap">{main}</p>
+                              {quoted && (
+                                <details className="mt-2">
+                                  <summary
+                                    className={`cursor-pointer select-none text-[10px] font-medium list-none inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                                      isOutbound
+                                        ? 'bg-white/15 text-white/85 hover:bg-white/20'
+                                        : 'bg-white/80 text-[#3B82F6] hover:bg-white'
+                                    }`}
+                                  >
+                                    ··· Quoted text
+                                  </summary>
+                                  <p
+                                    className={`mt-2 pt-2 border-t whitespace-pre-wrap text-[11px] ${
+                                      isOutbound
+                                        ? 'border-white/20 text-white/75'
+                                        : 'border-[#BFDBFE] text-[#475569]'
+                                    }`}
+                                  >
+                                    {quoted}
+                                  </p>
+                                </details>
+                              )}
                               <div
-                                className={`mt-1.5 flex items-center gap-2 text-[10px] ${
-                                  isOutbound ? 'text-white/70' : 'text-[#6B7280]'
+                                className={`mt-2 flex items-center gap-2 text-[10px] ${
+                                  isOutbound ? 'text-white/75' : 'text-[#64748B]'
                                 }`}
                               >
                                 <span>{new Date(m.sentAt).toLocaleString()}</span>
                                 {isOutbound && (
                                   <span className="inline-flex items-center gap-0.5">
-                                    <CheckCheck className="h-3 w-3" /> {m.deliveryStatus}
+                                    {m.deliveryStatus === 'FAILED' ? (
+                                      <AlertTriangle className="h-3 w-3 text-amber-300" />
+                                    ) : (
+                                      <CheckCheck
+                                        className={`h-3 w-3 ${
+                                          isAi ? 'text-emerald-200' : 'text-emerald-400'
+                                        }`}
+                                      />
+                                    )}{' '}
+                                    {m.deliveryStatus}
+                                  </span>
+                                )}
+                                {isAi && (
+                                  <span className="inline-flex items-center gap-0.5 text-emerald-100 font-semibold">
+                                    <Bot className="h-3 w-3" /> AI
                                   </span>
                                 )}
                               </div>
+                              {m.deliveryStatus === 'FAILED' && m.metadata?.error && (
+                                <p className="mt-1 text-[10px] text-amber-200">
+                                  Not sent: {m.metadata.error}
+                                </p>
+                              )}
                             </div>
                           </div>
                         );
@@ -994,7 +1945,7 @@ export function InboxPage() {
                       {detail.internalNotes.map((n) => (
                         <div
                           key={n.id}
-                          className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs"
+                          className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs"
                         >
                           <div className="flex items-center justify-between text-[10px] text-amber-800 mb-1">
                             <span className="font-semibold inline-flex items-center gap-1">
@@ -1008,24 +1959,24 @@ export function InboxPage() {
                     </div>
 
                     {/* Composer */}
-                    <div className="border-t border-[#E5E7EB] p-4 space-y-2.5 bg-[#FAFAFB]">
+                    <div className="border-t border-[#E5E7EB] p-2.5 sm:p-4 space-y-2 bg-white">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="inline-flex items-center gap-1 bg-[#EFEFF2] p-0.5 rounded-lg text-xs">
+                        <div className="inline-flex items-center gap-0.5 bg-[#F1F5F9] p-0.5 rounded-lg text-[11px] sm:text-xs">
                           {(
                             [
                               { id: 'reply', label: 'Reply' },
-                              { id: 'note', label: 'Internal Note' },
-                              { id: 'inbound', label: 'Log Inbound' },
+                              { id: 'note', label: 'Note' },
+                              { id: 'inbound', label: 'Inbound' },
                             ] as const
                           ).map((mode) => (
                             <button
                               key={mode.id}
                               type="button"
                               onClick={() => setComposerMode(mode.id)}
-                              className={`px-2.5 py-1 rounded-md font-medium transition-colors ${
+                              className={`px-2 sm:px-2.5 py-1 rounded-md font-medium transition-colors ${
                                 composerMode === mode.id
-                                  ? 'bg-white text-[#111827] shadow-sm'
-                                  : 'text-[#6B7280] hover:text-[#111827]'
+                                  ? 'bg-white text-[#0F172A] shadow-sm'
+                                  : 'text-[#64748B] hover:text-[#0F172A]'
                               }`}
                             >
                               {mode.label}
@@ -1038,15 +1989,33 @@ export function InboxPage() {
                           variant="secondary"
                           loading={generateAiReplyMutation.isPending}
                           onClick={() => generateAiReplyMutation.mutate()}
+                          className="h-7 sm:h-8 px-2.5 sm:px-3 text-[11px] sm:text-xs bg-[#ECFDF5] border-[#A7F3D0] text-[#047857] hover:bg-[#D1FAE5]"
                         >
-                          <Bot className="h-3.5 w-3.5" /> Draft AI Reply
+                          <Bot className="h-3.5 w-3.5 text-[#059669]" /> Draft AI Reply
                         </Button>
                       </div>
 
+                      {draftBooking && composerMode === 'reply' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
+                          <span>
+                            Sending also books <strong>{draftBooking.meeting.title}</strong> on{' '}
+                            {proposalTime(draftBooking.meeting)}. The video link and contact person are
+                            added below your reply.
+                          </span>
+                          <button
+                            type="button"
+                            className="font-semibold underline"
+                            onClick={() => setAiBooking(null)}
+                          >
+                            Don’t book
+                          </button>
+                        </div>
+                      )}
                       <div className="flex items-end gap-2">
                         <textarea
-                          rows={3}
+                          rows={2}
                           value={draftText}
+                          readOnly={Boolean(outgoing)}
                           onChange={(e) => setDraftText(e.target.value)}
                           placeholder={
                             composerMode === 'note'
@@ -1055,15 +2024,28 @@ export function InboxPage() {
                                 ? 'Paste or log an inbound customer message...'
                                 : 'Write your reply...'
                           }
-                          className="flex-1 rounded-xl border border-[#E5E7EB] bg-white px-3 py-2 text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#111827] resize-none"
+                          className="flex-1 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] focus:bg-white px-3 py-2 text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#10B981]/20 focus:border-[#10B981] resize-none transition-all"
                         />
-                        <Button
-                          size="sm"
-                          disabled={!draftText.trim() || sendMessageMutation.isPending}
-                          onClick={() => sendMessageMutation.mutate()}
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                        </Button>
+                        {outgoing ? (
+                          <div className="flex flex-col gap-1.5">
+                            <Button size="sm" variant="secondary" onClick={() => holdMessage(null)}>
+                              Undo ({secondsLeft})
+                            </Button>
+                            <Button size="sm" onClick={sendHeld}>
+                              Send now
+                            </Button>
+                          </div>
+                        ) : (
+                          <Button
+                            size="sm"
+                            disabled={!draftText.trim() || sendMessageMutation.isPending}
+                            onClick={handleSend}
+                            aria-label="Send"
+                            className="h-9 w-9 px-0 rounded-xl bg-[#059669] hover:bg-[#047857] text-white shadow-sm"
+                          >
+                            <Send className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1117,6 +2099,157 @@ export function InboxPage() {
           </div>
         )}
       </div>
+
+      {/* Permanent delete confirmation */}
+      {booking && detail && (
+        <BookMeetingDialog
+          onClose={() => setBooking(false)}
+          conversationId={detail.id}
+          guest={{
+            name: `${detail.contact.firstName} ${detail.contact.lastName ?? ''}`.trim(),
+            email: detail.contact.email,
+          }}
+        />
+      )}
+      {pendingDelete && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete forever"
+          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+        >
+          <Card className="w-full max-w-sm p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-[#111827]">
+              {'ids' in pendingDelete
+                ? `Delete ${plural(pendingDelete.ids.length)} forever?`
+                : `Empty ${pendingDelete.all === 'SPAM' ? 'Spam' : 'Trash'}?`}
+            </h3>
+            <p className="text-xs text-[#4B5563]">
+              All messages, notes and history in {'ids' in pendingDelete ? 'them' : 'this folder'}{' '}
+              will be removed from Neqtra. This can&apos;t be undone.{' '}
+              {mailboxes?.some((m) => m.twoWay)
+                ? 'In Gmail they move to Trash, where you can restore them for 30 days.'
+                : 'The originals in your mailbox are not affected.'}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button size="sm" variant="secondary" autoFocus onClick={() => setPendingDelete(null)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="danger"
+                loading={deleteForeverMutation.isPending}
+                onClick={() => deleteForeverMutation.mutate(pendingDelete)}
+              >
+                Delete forever
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {/* Switch on auto-reply */}
+      {autoReplyOpen && autoReply && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Turn on auto-reply"
+          className="fixed inset-0 z-50 bg-black/35 flex items-center justify-center p-4"
+        >
+          <Card className="w-full max-w-md p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#111827]">Turn on auto-reply</h3>
+              <button
+                type="button"
+                onClick={() => setAutoReplyOpen(false)}
+                aria-label="Close"
+                className="text-[#6B7280] hover:text-[#111827]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {[
+                {
+                  ok: Boolean(autoReply.mailbox),
+                  done: `Mailbox: ${autoReply.mailbox}`,
+                  todo: 'Connect Gmail or Outlook',
+                  to: '/app/integrations',
+                },
+                {
+                  ok: autoReply.aiReady,
+                  done: 'AI provider ready',
+                  todo: 'Add an AI provider key',
+                  to: '/app/agents?tab=providers',
+                },
+                {
+                  ok: Boolean(autoReply.agent),
+                  done: `Agent: ${autoReply.agent}`,
+                  todo: 'Activate an AI agent (needed to send automatically)',
+                  to: '/app/agents',
+                },
+              ].map((item) => (
+                <li key={item.todo} className="flex items-center gap-2">
+                  {item.ok ? (
+                    <CheckCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0" />
+                  )}
+                  {item.ok ? (
+                    <span className="text-[#374151]">{item.done}</span>
+                  ) : (
+                    <Link to={item.to} className="font-medium text-[#111827] underline">
+                      {item.todo}
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+            {autoReply.agent && !autoReply.agentMaySend && (
+              <p className="text-xs text-[#92400E]">
+                {autoReply.agent} is set to wait for your review. To send automatically,{' '}
+                <Link to="/app/agents" className="font-medium underline">
+                  edit the agent
+                </Link>{' '}
+                and choose &ldquo;Send automatically&rdquo;.
+              </p>
+            )}
+            <div className="space-y-2">
+              {(
+                [
+                  {
+                    mode: 'DRAFT',
+                    title: 'Write replies for my approval',
+                    text: 'Each reply waits in Pending approvals until you send it.',
+                    ready: Boolean(autoReply.mailbox) && autoReply.aiReady,
+                  },
+                  {
+                    mode: 'SEND',
+                    title: 'Send replies automatically',
+                    text: 'Customers get a reply without you checking it first. Complaints and unclear emails still wait for you.',
+                    ready: Boolean(autoReply.mailbox && autoReply.agentMaySend) && autoReply.aiReady,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.mode}
+                  type="button"
+                  disabled={!opt.ready || autoReplyMutation.isPending}
+                  onClick={() => autoReplyMutation.mutate(opt.mode)}
+                  className="w-full text-left rounded-xl border border-[#E5E7EB] px-3.5 py-3 hover:border-[#111827] transition-colors disabled:opacity-50 disabled:hover:border-[#E5E7EB] disabled:cursor-not-allowed"
+                >
+                  <span className="block text-xs font-semibold text-[#111827]">{opt.title}</span>
+                  <span className="block text-[11px] text-[#6B7280] mt-0.5">{opt.text}</span>
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-[#6B7280]">
+              Only new emails in your Inbox folder are answered. Newsletters, no-reply addresses, other
+              auto-replies and people who opted out are skipped.
+            </p>
+          </Card>
+        </div>
+      )}
 
       {/* Keyboard Shortcuts Modal */}
       {shortcutsOpen && (

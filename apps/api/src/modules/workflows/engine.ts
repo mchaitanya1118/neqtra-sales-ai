@@ -6,12 +6,16 @@ import {
 } from './condition-evaluator.js';
 import type { WorkflowDefinitionEdge, WorkflowDefinitionNode } from './templates.js';
 import {
-  enforceAIUsageBudget,
+  executeMeteredAICall,
   getAIEngine,
   recordAIUsage,
   resolveProviderRuntimeConfig,
 } from '../ai/ai.runtime.js';
 import { recordActivityEvent } from '../../lib/activity.js';
+import { AppError } from '@neqtra/shared';
+import { notifyMembers, oncePerDay } from '../notifications/notify.js';
+import { computeScheduledResumeUtc, normalizeIanaTimeZone } from '../../lib/timezone.js';
+import { enqueueWorkflowExecutionJob } from '../../workers/queues.js';
 
 interface WorkflowGraph {
   nodes: WorkflowDefinitionNode[];
@@ -115,17 +119,22 @@ export async function executeWorkflowRun(input: {
         chosenBranch = matched ? 'true' : 'false';
         nodeOutput = { matched, branch: chosenBranch };
       } else if (node.nodeType === 'ai_classify') {
-        await enforceAIUsageBudget(organizationId, workspaceId);
-        const runtime = await resolveProviderRuntimeConfig({ organizationId });
         const text = String(
           (context.trigger as Record<string, unknown>)?.messageText ??
             (context.trigger as Record<string, unknown>)?.notes ??
             'Inbound sales inquiry'
         );
-        const { classification, safety, completion } = await getAIEngine().classifyMessage({
-          config: runtime,
-          messageText: text,
-        });
+        const { result: clsOut, creditsAlreadyReserved } = await executeMeteredAICall(
+          { organizationId, workspaceId, creditsCost: 1 },
+          async () => {
+            const runtime = await resolveProviderRuntimeConfig({ organizationId });
+            return getAIEngine().classifyMessage({
+              config: runtime,
+              messageText: text,
+            });
+          }
+        );
+        const { classification, safety, completion } = clsOut;
         await recordAIUsage({
           organizationId,
           workspaceId,
@@ -137,6 +146,7 @@ export async function executeWorkflowRun(input: {
           outputTokens: completion.outputTokens,
           estimatedCostUsd: completion.estimatedCostUsd,
           latencyMs: completion.latencyMs,
+          creditsAlreadyReserved,
         });
         nodeOutput = { classification, safety };
       } else if (node.nodeType === 'crm_add_note') {
@@ -187,34 +197,47 @@ export async function executeWorkflowRun(input: {
       } else if (node.nodeType === 'comm_notify_team') {
         const title = String(node.config.title ?? `Workflow alert: ${exec.workflow.name}`);
         const body = String(node.config.body ?? `Triggered by ${exec.triggerEvent ?? 'workflow'}`);
-        const members = await prisma.organizationMember.findMany({
-          where: { organizationId },
-          select: { userId: true },
-          take: 10,
+        const notifiedUsers = await notifyMembers({
+          organizationId,
+          workspaceId: exec.workspaceId,
+          type: 'WORKFLOW_ALERT',
+          title,
+          body,
+          linkUrl: '/app/automations',
         });
-        if (members.length) {
-          await prisma.notification.createMany({
-            data: members.map((m) => ({
-              organizationId,
-              userId: m.userId,
-              type: 'WORKFLOW_ALERT',
-              title,
-              body,
-              linkUrl: `/app/automations`,
-            })),
-          });
-        }
-        nodeOutput = { notifiedUsers: members.length, title };
+        nodeOutput = { notifiedUsers, title };
       } else if (node.nodeType === 'delay') {
         const durationMin = Math.max(1, Number(node.config.durationMinutes ?? 60));
-        const resumeAt = new Date(Date.now() + durationMin * 60 * 1000);
+        const ws = await prisma.workspace.findUnique({
+          where: { id: workspaceId },
+          select: { timezone: true, companyProfile: true },
+        });
+        const tz = normalizeIanaTimeZone(
+          typeof node.config.timezone === 'string' && node.config.timezone.trim()
+            ? node.config.timezone
+            : ws?.timezone
+        );
+        const profileBh = (
+          ws?.companyProfile as {
+            businessHours?: { startHour?: number; endHour?: number; workDays?: number[] };
+          } | null
+        )?.businessHours;
+
+        const resumeAt = computeScheduledResumeUtc(new Date(), {
+          delayMinutes: durationMin,
+          timezone: tz,
+          businessHoursOnly: Boolean(node.config.businessHoursOnly),
+          startHour: profileBh?.startHour ?? 9,
+          endHour: profileBh?.endHour ?? 17,
+          workDays: profileBh?.workDays,
+        });
         const nextEdge = graph.edges.find((e) => e.sourceNodeKey === node.nodeKey);
 
         await prisma.workflowNodeExecution.upsert({
           where: { executionId_nodeKey: { executionId: exec.id, nodeKey: node.nodeKey } },
           update: {
             status: 'WAITING',
-            outputData: { resumeAt: resumeAt.toISOString(), durationMinutes: durationMin },
+            outputData: { resumeAt: resumeAt.toISOString(), durationMinutes: durationMin, timezone: tz },
             durationMs: Date.now() - nodeStart,
           },
           create: {
@@ -224,7 +247,7 @@ export async function executeWorkflowRun(input: {
             label: node.label,
             status: 'WAITING',
             inputData: redactSensitivePayload(node.config) as Prisma.InputJsonValue,
-            outputData: { resumeAt: resumeAt.toISOString(), durationMinutes: durationMin },
+            outputData: { resumeAt: resumeAt.toISOString(), durationMinutes: durationMin, timezone: tz },
             durationMs: Date.now() - nodeStart,
           },
         });
@@ -238,9 +261,19 @@ export async function executeWorkflowRun(input: {
               executionId: exec.id,
               nextNodeKey: nextEdge.targetNodeKey,
               resumeAt,
-              timezone: String(node.config.timezone ?? 'UTC'),
+              timezone: tz,
               businessHoursOnly: Boolean(node.config.businessHoursOnly),
             },
+          });
+
+          const delayMs = Math.max(0, resumeAt.getTime() - Date.now());
+          await enqueueWorkflowExecutionJob({
+            executionId: exec.id,
+            organizationId,
+            startNodeKey: nextEdge.targetNodeKey,
+            actorId: input.actorId,
+            delayMs,
+            idempotencySuffix: `delay_${node.nodeKey}`,
           });
         }
 
@@ -268,6 +301,16 @@ export async function executeWorkflowRun(input: {
             timeoutPolicy: String(node.config.timeoutPolicy ?? 'REMAIN_PAUSED'),
             expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           },
+        });
+        await notifyMembers({
+          organizationId,
+          workspaceId,
+          permission: 'inbox:approve',
+          type: 'APPROVAL',
+          title: `Workflow needs your OK: ${exec.workflow.name}`,
+          body: approval.actionSummary,
+          linkUrl: '/app/automations?tab=executions',
+          dedupeKey: `workflow-approval_${approval.id}`,
         });
 
         await prisma.workflowNodeExecution.upsert({
@@ -369,6 +412,17 @@ export async function executeWorkflowRun(input: {
         lastExecutedAt: new Date(),
         totalExecutions: { increment: 1 },
       },
+    });
+    await notifyMembers({
+      organizationId,
+      workspaceId,
+      permission: 'workflows:write',
+      type: 'PROBLEM',
+      title: `Workflow stopped: ${exec.workflow.name}`,
+      body:
+        err instanceof AppError ? err.message : 'One of its steps failed. Open it to see which one.',
+      linkUrl: '/app/automations?tab=executions',
+      dedupeKey: oncePerDay(`workflow_${exec.workflowId}`),
     });
   }
 }

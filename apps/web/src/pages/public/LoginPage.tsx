@@ -1,18 +1,25 @@
 import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
+import { AlertCircle, ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 import type { AuthUserDTO } from '@neqtra/types';
 import { api, ApiClientError } from '../../lib/api';
 import { useAuthStore } from '../../store/auth';
 import { useToastStore } from '../../store/toast';
 import { Button } from '../../components/ui/Button';
-import { Input } from '../../components/ui/Input';
-import { Card } from '../../components/ui/Primitives';
+import { AuthLayout } from '../../components/auth/AuthLayout';
+import { cn } from '../../lib/cn';
 
 const loginSchema = z.object({
-  email: z.string().email('Enter a valid email address'),
+  email: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v.toLowerCase() === 'admin' || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
+      'Enter a valid email address or user ID'
+    ),
   password: z.string().min(1, 'Password is required'),
 });
 
@@ -20,9 +27,12 @@ type LoginForm = z.infer<typeof loginSchema>;
 
 export function LoginPage() {
   const navigate = useNavigate();
+  /** The page someone wanted to open before signing in. */
+  const wanted = (useLocation().state as { from?: string } | null)?.from;
   const setSession = useAuthStore((s) => s.setSession);
   const pushToast = useToastStore((s) => s.push);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
 
   const {
     register,
@@ -39,55 +49,120 @@ export function LoginPage() {
         refreshToken: string;
       }>('/auth/login', values);
       setSession(data);
-      pushToast({ title: 'Welcome back', description: `Signed in as ${data.user.fullName}`, variant: 'success' });
-      navigate('/app');
+      pushToast({
+        title: 'Welcome back',
+        description: `Signed in as ${data.user.fullName}`,
+        variant: 'success',
+      });
+      navigate(wanted ?? (data.user.isPlatformAdmin ? '/admin' : '/app'));
     } catch (err) {
       setServerError(err instanceof ApiClientError ? err.message : 'Unable to sign in');
     }
   };
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center bg-[#F8F9FB] px-4 py-12">
-      <div className="w-full max-w-sm">
-        <div className="text-center mb-6">
-          <h1 className="text-2xl font-display font-bold text-[#111827]">Sign in to Neqtra AI</h1>
-          <p className="text-xs text-[#6B7280] mt-1">Your AI Sales Team. Always On.</p>
-        </div>
+    <AuthLayout
+      mode="login"
+      title="Welcome back"
+      subtitle="Login to access your AI sales agents, inbox, and approvals."
+      footer={
+        <span>
+          New to Neqtra AI?{' '}
+          <Link to="/register" className="text-[#059669] font-semibold hover:text-[#047857] hover:underline">
+            Start free
+          </Link>
+        </span>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-3.5" noValidate>
+        {serverError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C]"
+          >
+            <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{serverError}</span>
+          </div>
+        )}
 
-        <Card className="p-6">
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-            {serverError && (
-              <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C]">
-                {serverError}
-              </div>
-            )}
-            <Input
-              label="Work Email"
-              type="email"
-              placeholder="alex@company.com"
-              error={errors.email?.message}
+        {/* Work Email */}
+        <div className="space-y-1">
+          <label htmlFor="login-email" className="block text-xs font-semibold text-[#374151]">
+            Work Email or User ID
+          </label>
+          <div className="relative">
+            <Mail className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9CA3AF]" />
+            <input
+              id="login-email"
+              type="text"
+              autoComplete="username"
+              placeholder="alex@company.com or admin"
+              aria-invalid={Boolean(errors.email)}
+              className={cn(
+                'block w-full h-10 rounded-xl border bg-[#F8FAFC] focus:bg-white pl-10 pr-3.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] transition-all focus:outline-none focus:ring-2 focus:ring-[#10B981]/20 focus:border-[#10B981]',
+                errors.email
+                  ? 'border-[#DC2626] focus:border-[#DC2626] focus:ring-[#DC2626]/15'
+                  : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+              )}
               {...register('email')}
             />
-            <Input
-              label="Password"
-              type="password"
-              placeholder="••••••••"
-              error={errors.password?.message}
+          </div>
+          {errors.email && <p className="text-[11px] text-[#DC2626]">{errors.email.message}</p>}
+        </div>
+
+        {/* Password */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between">
+            <label htmlFor="login-password" className="block text-xs font-semibold text-[#374151]">
+              Password
+            </label>
+            <Link
+              to="/contact"
+              className="text-[11px] font-medium text-[#6B7280] hover:text-[#111827] transition-colors"
+            >
+              Need help?
+            </Link>
+          </div>
+          <div className="relative">
+            <Lock className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#9CA3AF]" />
+            <input
+              id="login-password"
+              type={showPassword ? 'text' : 'password'}
+              autoComplete="current-password"
+              placeholder="Enter your password"
+              aria-invalid={Boolean(errors.password)}
+              className={cn(
+                'block w-full h-10 rounded-xl border bg-[#F8FAFC] focus:bg-white pl-10 pr-10 text-sm text-[#0F172A] placeholder:text-[#94A3B8] transition-all focus:outline-none focus:ring-2 focus:ring-[#10B981]/20 focus:border-[#10B981]',
+                errors.password
+                  ? 'border-[#DC2626] focus:border-[#DC2626] focus:ring-[#DC2626]/15'
+                  : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+              )}
               {...register('password')}
             />
-            <Button type="submit" loading={isSubmitting} className="w-full">
-              Sign In
-            </Button>
-          </form>
-        </Card>
+            <button
+              type="button"
+              onClick={() => setShowPassword((prev) => !prev)}
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#9CA3AF] hover:text-[#374151] transition-colors"
+            >
+              {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+          </div>
+          {errors.password && (
+            <p className="text-[11px] text-[#DC2626]">{errors.password.message}</p>
+          )}
+        </div>
 
-        <p className="text-xs text-center text-[#6B7280] mt-5">
-          New to Neqtra AI?{' '}
-          <Link to="/register" className="text-[#111827] font-semibold hover:underline">
-            Create an organization
-          </Link>
-        </p>
-      </div>
-    </div>
+        <Button
+          type="submit"
+          size="lg"
+          loading={isSubmitting}
+          className="w-full h-10 rounded-xl mt-1 bg-[#10B981] hover:bg-[#059669] text-white shadow-[0_8px_20px_-6px_rgba(16,185,129,0.45)]"
+        >
+          <span>Login</span>
+          {!isSubmitting && <ArrowRight className="h-4 w-4" />}
+        </Button>
+      </form>
+    </AuthLayout>
   );
 }

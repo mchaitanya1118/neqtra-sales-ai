@@ -75,3 +75,83 @@ export function EmptyState({
     </div>
   );
 }
+
+export function Switch({
+  checked,
+  onChange,
+  disabled,
+  ariaLabel,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  disabled?: boolean;
+  ariaLabel?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={cn(
+        'relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#059669]/40 disabled:opacity-50',
+        checked ? 'bg-[#059669]' : 'bg-[#D4D4D4]'
+      )}
+    >
+      <span
+        className={cn(
+          'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition duration-150',
+          checked ? 'translate-x-4' : 'translate-x-0'
+        )}
+      />
+    </button>
+  );
+}
+
+export function Tabs<T extends string>({
+  items,
+  value,
+  onChange,
+  className,
+}: {
+  items: Array<{ id: T; label: string; count?: number; icon?: React.ReactNode }>;
+  value: T;
+  onChange: (next: T) => void;
+  className?: string;
+}) {
+  return (
+    <div className={cn('inline-flex flex-wrap items-center gap-1 rounded-lg bg-[#F1F3F6] p-1', className)}>
+      {items.map((item) => {
+        const active = item.id === value;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onChange(item.id)}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all',
+              active
+                ? 'bg-white text-[#111827] shadow-card'
+                : 'text-[#6B7280] hover:text-[#111827]'
+            )}
+          >
+            {item.icon}
+            <span>{item.label}</span>
+            {typeof item.count === 'number' && (
+              <span
+                className={cn(
+                  'rounded-full px-1.5 py-0.2 text-[10px] tabular-nums',
+                  active ? 'bg-[#111827] text-white' : 'bg-[#E5E7EB] text-[#4B5563]'
+                )}
+              >
+                {item.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

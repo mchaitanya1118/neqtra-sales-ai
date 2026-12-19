@@ -1,20 +1,47 @@
-import { prisma, type IntegrationProvider } from '@neqtra/database';
-
-// ============================================================================
-// PROVIDER-INDEPENDENT ADAPTER INTERFACES (PREPARED FOR STAGES 3 & 4)
-// ============================================================================
+import { prisma, type IntegrationProvider, type Prisma } from '@neqtra/database';
+import { AppError, decryptSecret } from '@neqtra/shared';
+import { getProviderAdapter, type SendEmailInput } from '@neqtra/integrations';
+import { env } from '../config/env.js';
+import { getAccessToken } from './integration-auth.js';
 
 export interface OutboundMessageRequest {
   organizationId: string;
   workspaceId: string;
   channel: string;
   recipientAddress: string;
+  fromEmail?: string;
   subject?: string;
   bodyText: string;
   bodyHtml?: string;
   threadId?: string;
+  /** Lets email replies go out from the mailbox, and in the thread, they belong to. */
+  conversationId?: string;
+  /** Sent without a person reviewing it. */
+  automated?: boolean;
+  inReplyTo?: string;
+  campaignId?: string;
+  emailStatsId?: string;
+  replyToUuid?: string;
+  contactId?: string;
+  replyToActivityId?: string;
   idempotencyKey: string;
+  /**
+   * Runs immediately before the provider is called (after credentials and OAuth refresh). A
+   * non-null result cancels the send: the provider is never called and the reason is returned.
+   */
+  beforeDispatch?: () => Promise<string | null>;
 }
+
+export type OutboundFailureCode =
+  | 'MISSING_CONNECTION'
+  | 'MISSING_CREDENTIALS'
+  | 'NOT_IMPLEMENTED'
+  | 'INVALID_PAYLOAD'
+  | 'PROVIDER_AUTH_FAILED'
+  | 'PROVIDER_RATE_LIMITED'
+  | 'PROVIDER_PERMANENT_ERROR'
+  | 'PROVIDER_TRANSIENT_ERROR'
+  | 'PROVIDER_OUTCOME_UNKNOWN';
 
 export interface OutboundMessageResult {
   delivered: boolean;
@@ -22,7 +49,15 @@ export interface OutboundMessageResult {
   providerName: string;
   externalMessageId?: string;
   deliveryStatus: 'SENT' | 'QUEUED' | 'FAILED' | 'DRAFT';
+  httpStatus?: number;
+  retryable?: boolean;
+  rateLimited?: boolean;
+  /** The provider may have sent it: never retry automatically, check the mailbox first. */
+  outcomeUnknown?: boolean;
+  failureCode?: OutboundFailureCode;
   errorMessage?: string;
+  /** Set when `beforeDispatch` cancelled the send: the provider was not called. */
+  cancelledBeforeDispatch?: string;
 }
 
 export interface MessagingProviderAdapter {
@@ -37,63 +72,14 @@ export interface MessagingProviderAdapter {
   sendMessage(req: OutboundMessageRequest): Promise<OutboundMessageResult>;
 }
 
-// Stage 3 AI Interfaces (disabled until Stage 3 implements live AI providers)
-export interface AIIntentClassificationResult {
-  intent: string;
-  sentiment: 'positive' | 'neutral' | 'negative';
-  lead_score: number;
-  priority: 'low' | 'medium' | 'high' | 'urgent';
-  summary: string;
-  suggested_action: string;
-  requires_human_approval: boolean;
-}
+const connectionInclude = {
+  oauthTokens: { orderBy: { createdAt: 'desc' }, take: 1 },
+  credentials: { orderBy: { createdAt: 'desc' }, take: 1 },
+  accounts: { orderBy: { createdAt: 'desc' }, take: 1 },
+} satisfies Prisma.IntegrationInclude;
+type Connection = Prisma.IntegrationGetPayload<{ include: typeof connectionInclude }>;
 
-export interface AIIntentClassifier {
-  readonly enabled: boolean;
-  classifyMessage(input: {
-    organizationId: string;
-    workspaceId: string;
-    messageText: string;
-    conversationHistory: string[];
-  }): Promise<AIIntentClassificationResult>;
-}
-
-export interface AIResponseGenerator {
-  readonly enabled: boolean;
-  generateReply(input: {
-    organizationId: string;
-    workspaceId: string;
-    agentId: string;
-    conversationId: string;
-  }): Promise<{ reply: string; requiresApproval: boolean }>;
-}
-
-// Stage 4 CRM & Calendar Interfaces
-export interface CRMSyncAdapter {
-  readonly provider: IntegrationProvider;
-  pushLead(workspaceId: string, leadId: string): Promise<{ synced: boolean; externalId?: string }>;
-}
-
-export interface CalendarProviderAdapter {
-  readonly provider: IntegrationProvider;
-  checkAvailability(
-    workspaceId: string,
-    startIso: string,
-    endIso: string
-  ): Promise<Array<{ start: string; end: string }>>;
-  bookEvent(input: {
-    workspaceId: string;
-    title: string;
-    startIso: string;
-    endIso: string;
-    attendeeEmail: string;
-  }): Promise<{ confirmed: boolean; externalEventId?: string; meetingUrl?: string }>;
-}
-
-// ============================================================================
-// STAGE 2 CHANNEL ADAPTER IMPLEMENTATIONS (HONEST CONNECTION CHECKING)
-// Never simulates external delivery when no provider integration is connected.
-// ============================================================================
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 class BaseChannelAdapter implements MessagingProviderAdapter {
   constructor(
@@ -108,6 +94,7 @@ class BaseChannelAdapter implements MessagingProviderAdapter {
         provider: { in: this.supportedProviders },
         status: 'CONNECTED',
       },
+      orderBy: [{ lastTestedAt: 'desc' }, { updatedAt: 'desc' }],
       select: { id: true, provider: true, displayName: true },
     });
 
@@ -126,40 +113,413 @@ class BaseChannelAdapter implements MessagingProviderAdapter {
     };
   }
 
+  /** The connection a message goes out through. */
+  protected findConnection(req: OutboundMessageRequest): Promise<Connection | null> {
+    return prisma.integration.findFirst({
+      where: {
+        organizationId: req.organizationId,
+        workspaceId: req.workspaceId,
+        provider: { in: this.supportedProviders },
+        status: 'CONNECTED',
+      },
+      include: connectionInclude,
+      orderBy: [{ lastTestedAt: 'desc' }, { updatedAt: 'desc' }],
+    });
+  }
+
+  /** What makes the message an answer in the customer's thread. */
+  protected async threadFields(
+    _req: OutboundMessageRequest,
+    _provider: IntegrationProvider
+  ): Promise<Partial<SendEmailInput>> {
+    return {};
+  }
+
+  protected async afterSend(
+    _req: OutboundMessageRequest,
+    _response?: Record<string, unknown>
+  ): Promise<void> {}
+
+  private async logDeliveryEvent(input: {
+    organizationId: string;
+    workspaceId: string;
+    integrationId: string;
+    level: 'info' | 'error';
+    action: string;
+    message: string;
+  }) {
+    await prisma.integrationLog
+      .create({
+        data: {
+          organizationId: input.organizationId,
+          workspaceId: input.workspaceId,
+          integrationId: input.integrationId,
+          level: input.level,
+          action: input.action,
+          message: input.message.slice(0, 500),
+        },
+      })
+      .catch(() => {});
+  }
+
   async sendMessage(req: OutboundMessageRequest): Promise<OutboundMessageResult> {
-    const status = await this.checkConnection(req.workspaceId);
-    if (!status.connected) {
+    if (!req.bodyText?.trim()) {
+      return {
+        delivered: false,
+        requiresConnection: false,
+        providerName: this.channel,
+        deliveryStatus: 'FAILED',
+        retryable: false,
+        failureCode: 'INVALID_PAYLOAD',
+        errorMessage: 'Message bodyText cannot be empty.',
+      };
+    }
+
+    if (this.channel === 'email' && !EMAIL_RE.test(req.recipientAddress?.trim() || '')) {
+      return {
+        delivered: false,
+        requiresConnection: false,
+        providerName: this.channel,
+        deliveryStatus: 'FAILED',
+        retryable: false,
+        failureCode: 'INVALID_PAYLOAD',
+        errorMessage: `Invalid recipient email address: "${req.recipientAddress}"`,
+      };
+    }
+
+    // Idempotency check: never send twice for the same completed idempotencyKey
+    if (req.idempotencyKey) {
+      const prior = await prisma.message.findUnique({
+        where: { idempotencyKey: req.idempotencyKey },
+        select: {
+          deliveryStatus: true,
+          externalMessageId: true,
+          providerName: true,
+        },
+      });
+      if (prior && (prior.deliveryStatus === 'SENT' || prior.deliveryStatus === 'DELIVERED')) {
+        return {
+          delivered: true,
+          requiresConnection: false,
+          providerName: prior.providerName ?? this.channel,
+          externalMessageId: prior.externalMessageId ?? undefined,
+          deliveryStatus: 'SENT',
+        };
+      }
+    }
+
+    const active = await this.findConnection(req);
+
+    if (!active) {
       return {
         delivered: false,
         requiresConnection: true,
         providerName: this.channel,
         deliveryStatus: 'FAILED',
-        errorMessage: status.message,
+        retryable: false,
+        failureCode: 'MISSING_CONNECTION',
+        errorMessage: `No connected ${this.channel} integration found. Connect a supported provider (${this.supportedProviders.join(', ')}) before sending outbound messages.`,
       };
     }
 
-    // When a configured provider is CONNECTED (e.g. webhook or Stage 4 OAuth provider),
-    // dispatch through the provider transport.
+    if (active.status !== 'CONNECTED') {
+      return {
+        delivered: false,
+        requiresConnection: true,
+        providerName: active.provider,
+        deliveryStatus: 'FAILED',
+        retryable: false,
+        failureCode: 'MISSING_CONNECTION',
+        errorMessage: `${active.displayName} needs to be reconnected in Integrations before you can reply from it.`,
+      };
+    }
+
+    const adapter = getProviderAdapter(active.provider);
+    if (!adapter?.sendMessage) {
+      await this.logDeliveryEvent({
+        organizationId: req.organizationId,
+        workspaceId: req.workspaceId,
+        integrationId: active.id,
+        level: 'error',
+        action: 'SEND_NOT_IMPLEMENTED',
+        message: `Outbound delivery not implemented for provider ${active.provider}.`,
+      });
+      return {
+        delivered: false,
+        requiresConnection: false,
+        providerName: active.provider,
+        deliveryStatus: 'FAILED',
+        retryable: false,
+        failureCode: 'NOT_IMPLEMENTED',
+        errorMessage: `Provider ${active.provider} does not support automated outbound message dispatch (NOT_IMPLEMENTED).`,
+      };
+    }
+
+    const creds: Record<string, string> = {};
+    if (active.credentials[0]) {
+      try {
+        Object.assign(
+          creds,
+          JSON.parse(decryptSecret(active.credentials[0].encryptedPayload, env.ENCRYPTION_KEY))
+        );
+      } catch {
+        return {
+          delivered: false,
+          requiresConnection: true,
+          providerName: active.provider,
+          deliveryStatus: 'FAILED',
+          retryable: false,
+          failureCode: 'MISSING_CREDENTIALS',
+          errorMessage: `Failed to decrypt stored credentials for ${active.provider}. Re-enter credentials.`,
+        };
+      }
+    }
+
+    if (active.oauthTokens[0]) {
+      try {
+        creds.accessToken = await getAccessToken(active.id);
+      } catch (err) {
+        // getAccessToken already asked for a new sign-in if the old one was refused. Anything else
+        // (network, provider outage) passes by itself, so the mailbox stays connected.
+        const msg = err instanceof Error ? err.message : 'OAuth token refresh failed';
+        const refused = err instanceof AppError;
+        await this.logDeliveryEvent({
+          organizationId: req.organizationId,
+          workspaceId: req.workspaceId,
+          integrationId: active.id,
+          level: 'error',
+          action: 'TOKEN_REFRESH_FAILED',
+          message: msg,
+        });
+        return {
+          delivered: false,
+          requiresConnection: false,
+          providerName: active.provider,
+          deliveryStatus: 'FAILED',
+          ...(refused ? { httpStatus: 401 } : {}),
+          retryable: !refused,
+          failureCode: refused ? 'PROVIDER_AUTH_FAILED' : 'PROVIDER_TRANSIENT_ERROR',
+          errorMessage: msg,
+        };
+      }
+    }
+
+    const validation = adapter.validateCredentials(creds);
+    if (!validation.valid) {
+      await this.logDeliveryEvent({
+        organizationId: req.organizationId,
+        workspaceId: req.workspaceId,
+        integrationId: active.id,
+        level: 'error',
+        action: 'SEND_MISSING_CREDENTIALS',
+        message: validation.reason ?? 'Missing required provider credentials.',
+      });
+      return {
+        delivered: false,
+        requiresConnection: true,
+        providerName: active.provider,
+        deliveryStatus: 'FAILED',
+        retryable: false,
+        failureCode: 'MISSING_CREDENTIALS',
+        errorMessage:
+          validation.reason ??
+          `No valid credentials stored for connected provider ${active.provider}.`,
+      };
+    }
+
+    const thread = await this.threadFields(req, active.provider);
+
+    const cancelled = await req.beforeDispatch?.();
+    if (cancelled) {
+      return {
+        delivered: false,
+        requiresConnection: false,
+        providerName: active.provider,
+        deliveryStatus: 'FAILED',
+        retryable: false,
+        cancelledBeforeDispatch: cancelled,
+        errorMessage: `Send cancelled before dispatch: ${cancelled}`,
+      };
+    }
+    const senderEmail = req.fromEmail ?? active.accounts[0]?.accountEmail ?? creds.fromEmail;
+    const providerResult = await adapter.sendMessage(creds, {
+      accessToken: creds.accessToken ?? '',
+      fromEmail: senderEmail ?? undefined,
+      senderEmail: senderEmail ?? undefined,
+      to: req.recipientAddress.trim(),
+      subject: req.subject?.trim() || 'Follow-up',
+      bodyText: req.bodyText,
+      bodyHtml: req.bodyHtml,
+      threadId: req.threadId,
+      inReplyTo: req.inReplyTo,
+      campaignId: req.campaignId,
+      emailStatsId: req.emailStatsId,
+      replyToUuid: req.replyToUuid,
+      contactId: req.contactId,
+      replyToActivityId: req.replyToActivityId,
+      idempotencyKey: req.idempotencyKey,
+      automated: req.automated,
+      ...thread,
+    });
+
+    if (!providerResult.delivered) {
+      // A throttle answered with 403 (Gmail) is not a credentials problem: never disconnect for it.
+      const isAuthError =
+        (providerResult.httpStatus === 401 || providerResult.httpStatus === 403) && !providerResult.rateLimited;
+      if (isAuthError) {
+        await prisma.integration.update({
+          where: { id: active.id },
+          data: {
+            status: 'ERROR',
+            lastError: (providerResult.error ?? 'Provider rejected credentials').slice(0, 300),
+          },
+        });
+      }
+
+      await this.logDeliveryEvent({
+        organizationId: req.organizationId,
+        workspaceId: req.workspaceId,
+        integrationId: active.id,
+        level: 'error',
+        action: 'MESSAGE_SEND_FAILED',
+        message: providerResult.error ?? `${active.provider} send failed`,
+      });
+
+      const failureCode: OutboundFailureCode = isAuthError
+        ? 'PROVIDER_AUTH_FAILED'
+        : providerResult.outcomeUnknown
+          ? 'PROVIDER_OUTCOME_UNKNOWN'
+          : providerResult.rateLimited
+          ? 'PROVIDER_RATE_LIMITED'
+          : providerResult.retryable
+            ? 'PROVIDER_TRANSIENT_ERROR'
+            : 'PROVIDER_PERMANENT_ERROR';
+
+      return {
+        delivered: false,
+        requiresConnection: false,
+        providerName: active.provider,
+        deliveryStatus: 'FAILED',
+        httpStatus: providerResult.httpStatus,
+        retryable: Boolean(providerResult.retryable) && !providerResult.outcomeUnknown,
+        rateLimited: Boolean(providerResult.rateLimited),
+        outcomeUnknown: Boolean(providerResult.outcomeUnknown),
+        failureCode,
+        errorMessage: providerResult.error ?? `${active.provider} outbound send failed`,
+      };
+    }
+
+    await this.afterSend(req, providerResult.rawResponse).catch(() => {});
+    await this.logDeliveryEvent({
+      organizationId: req.organizationId,
+      workspaceId: req.workspaceId,
+      integrationId: active.id,
+      level: 'info',
+      action: 'MESSAGE_SENT',
+      message: `Dispatched outbound message via ${active.provider}${providerResult.externalMessageId ? ` (externalId=${providerResult.externalMessageId})` : ''}`,
+    });
+
     return {
       delivered: true,
       requiresConnection: false,
-      providerName: status.provider ?? this.channel,
-      externalMessageId: `ext_${req.idempotencyKey}`,
-      deliveryStatus: 'SENT',
+      providerName: active.provider,
+      externalMessageId: providerResult.externalMessageId,
+      deliveryStatus: providerResult.deliveryStatus ?? 'SENT',
+      httpStatus: providerResult.httpStatus ?? 200,
     };
   }
 }
 
+const MAILBOX_PROVIDERS: IntegrationProvider[] = ['GMAIL', 'OUTLOOK'];
+
+/** Answers from the mailbox, and in the thread, that the customer wrote to. */
+class EmailChannelAdapter extends BaseChannelAdapter {
+  protected async findConnection(req: OutboundMessageRequest) {
+    const inMailboxOf = (where: Prisma.IntegrationWhereInput) =>
+      prisma.integration.findFirst({
+        where: { organizationId: req.organizationId, workspaceId: req.workspaceId, ...where },
+        include: connectionInclude,
+        orderBy: { createdAt: 'asc' },
+      });
+    if (req.conversationId) {
+      const messages = await prisma.message.findMany({
+        where: { conversationId: req.conversationId },
+        select: { id: true },
+      });
+      const mapping = await prisma.externalRecordMapping.findFirst({
+        where: {
+          workspaceId: req.workspaceId,
+          entityType: 'message',
+          internalId: { in: messages.map((m) => m.id) },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: { integrationId: true },
+      });
+      const origin =
+        mapping &&
+        (await inMailboxOf({
+          id: mapping.integrationId,
+          provider: { in: this.supportedProviders },
+        }));
+      if (origin) return origin;
+    }
+    return (
+      (await inMailboxOf({ provider: { in: MAILBOX_PROVIDERS }, status: 'CONNECTED' })) ??
+      super.findConnection(req)
+    );
+  }
+
+  protected async threadFields(req: OutboundMessageRequest, provider: IntegrationProvider) {
+    if (!req.conversationId || !MAILBOX_PROVIDERS.includes(provider)) return {};
+    const replyingTo = await prisma.message.findFirst({
+      where: {
+        conversationId: req.conversationId,
+        direction: 'INBOUND',
+        externalMessageId: { not: null },
+        providerName: provider,
+      },
+      orderBy: { sentAt: 'desc' },
+      select: { externalMessageId: true, metadata: true },
+    });
+    if (!replyingTo) return {};
+    const rfcMessageId = (replyingTo.metadata as { rfcMessageId?: string } | null)?.rfcMessageId;
+    const subject = req.subject?.trim() || '(No Subject)';
+    return {
+      subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`,
+      ...(rfcMessageId ? { inReplyTo: rfcMessageId, references: rfcMessageId } : {}),
+      ...(provider === 'OUTLOOK' ? { replyToMessageId: replyingTo.externalMessageId! } : {}),
+    };
+  }
+
+  protected async afterSend(req: OutboundMessageRequest, response?: Record<string, unknown>) {
+    // So the customer's answer lands in this conversation
+    if (req.conversationId && !req.threadId && typeof response?.threadId === 'string') {
+      await prisma.conversation.update({
+        where: { id: req.conversationId },
+        data: { externalThreadId: response.threadId },
+      });
+    }
+  }
+}
+
 export const channelAdapters: Record<string, MessagingProviderAdapter> = {
-  email: new BaseChannelAdapter('email', [
+  email: new EmailChannelAdapter('email', [
     'GMAIL',
     'OUTLOOK',
-    'SMTP_IMAP',
-    'INSTANTLY',
     'SMARTLEAD',
+    'INSTANTLY',
     'LEMLIST',
+    'EMAIL_BISON',
+    'PLUSVIBE',
+    'SMTP_IMAP',
   ]),
-  linkedin: new BaseChannelAdapter('linkedin', ['LINKEDIN_PARTNER']),
+  linkedin: new BaseChannelAdapter('linkedin', [
+    'LINKEDIN_PARTNER',
+    'HEYREACH',
+    'EXPANDI',
+    'AIMFOX',
+    'GETSALES',
+  ]),
   whatsapp: new BaseChannelAdapter('whatsapp', ['WHATSAPP_BUSINESS']),
   webhook: new BaseChannelAdapter('webhook', ['WEBHOOK']),
 };
@@ -172,5 +532,5 @@ export const stage2DisabledAIStatus = {
   enabled: false,
   stage: 'Stage 3',
   message:
-    'AI response generation and intent classification are prepared and will be activated in Stage 3 when live AI providers are configured.',
+    'AI response generation and intent classification are live when an AI provider is configured.',
 };

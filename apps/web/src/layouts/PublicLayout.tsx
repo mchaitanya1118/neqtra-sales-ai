@@ -36,8 +36,12 @@ import {
   Menu,
   X,
 } from 'lucide-react';
+import { DEFAULT_WEBSITE_NAV } from '@neqtra/types';
 import { useAuthStore } from '../store/auth';
+import { usePublicWebsiteConfig } from '../hooks/useExperienceConfig';
+import { ThemeTokenScope } from '../components/experience/ThemeTokenProvider';
 import { ProviderIcon } from '../components/ui/ProviderIcon';
+import { SignUpLink } from '../components/SignUpLink';
 
 type MegaMenuKey = 'product' | 'integrations' | 'resources' | null;
 
@@ -189,7 +193,13 @@ const FEATURED_TOOL_TILES = [
 
 export function PublicLayout() {
   const { pathname } = useLocation();
-  const user = useAuthStore((s) => s.user);
+  const user = useAuthStore((s) => (s.accessToken ? s.user : null));
+  const { config } = usePublicWebsiteConfig();
+  // Set once the menus are changed in the admin area's Website Studio
+  const studioNav =
+    JSON.stringify(config.navigation) === JSON.stringify(DEFAULT_WEBSITE_NAV)
+      ? null
+      : config.navigation;
   const [openMenu, setOpenMenu] = useState<MegaMenuKey>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const navRef = useRef<HTMLDivElement>(null);
@@ -224,7 +234,25 @@ export function PublicLayout() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-[#111827]">
+    <ThemeTokenScope
+      tokens={config.brandTokens}
+      className="min-h-screen flex flex-col bg-white text-[#111827]"
+    >
+      {studioNav?.announcementBar.enabled && (
+        <div className="bg-[#111827] text-white text-xs min-h-8 px-4 py-1.5 flex items-center justify-center gap-2 text-center">
+          {studioNav.announcementBar.badge && (
+            <span className="rounded-full bg-[#10B981] text-[#111827] px-2 py-0.5 text-[10px] font-bold uppercase shrink-0">
+              {studioNav.announcementBar.badge}
+            </span>
+          )}
+          <span>{studioNav.announcementBar.text}</span>
+          {studioNav.announcementBar.ctaLabel && studioNav.announcementBar.ctaTo && (
+            <Link to={studioNav.announcementBar.ctaTo} className="font-semibold underline shrink-0">
+              {studioNav.announcementBar.ctaLabel}
+            </Link>
+          )}
+        </div>
+      )}
       {/* Floating Pill Header */}
       <div
         ref={navRef}
@@ -235,13 +263,12 @@ export function PublicLayout() {
         <header className="max-w-6xl mx-auto rounded-2xl border border-[#E5E7EB] bg-white shadow-[0_4px_20px_rgba(16,24,40,0.06)] px-4 sm:px-5 h-14 flex items-center justify-between gap-4">
           {/* Left: Brand + Nav */}
           <div className="flex items-center gap-6">
-            <Link to="/" className="flex items-center gap-2 shrink-0">
-              <div className="h-7 w-7 rounded-lg bg-[#111827] flex items-center justify-center text-white font-display font-bold text-xs">
-                N
-              </div>
-              <span className="font-display font-bold text-[15px] tracking-tight text-[#111827]">
-                Neqtra <span className="text-[#10B981]">AI</span>
-              </span>
+            <Link to="/" className="flex items-center shrink-0">
+              <img
+                src="/neqtra-logo.png"
+                alt="Neqtra AI"
+                className="h-7 w-auto object-contain"
+              />
             </Link>
 
             <nav className="hidden md:flex items-center gap-1">
@@ -311,6 +338,14 @@ export function PublicLayout() {
 
           {/* Right CTAs */}
           <div className="hidden md:flex items-center gap-2.5">
+            {user?.isPlatformAdmin && (
+              <Link
+                to="/admin"
+                className="px-3 py-1.5 text-sm font-medium text-[#374151] hover:text-[#111827] transition-colors"
+              >
+                Admin
+              </Link>
+            )}
             {user ? (
               <Link
                 to="/app"
@@ -324,17 +359,18 @@ export function PublicLayout() {
                   to="/login"
                   className="px-3 py-1.5 text-sm font-medium text-[#374151] hover:text-[#111827] transition-colors"
                 >
-                  Log in
+                  Login
                 </Link>
                 <Link
                   to="/register"
-                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] text-xs font-semibold text-[#111827] transition-colors"
+                  title="14-day free trial · No card needed · Nothing sends without your approval"
+                  className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl border border-[#E5E7EB] bg-white hover:bg-[#F9FAFB] hover:border-emerald-300 text-xs font-semibold text-[#111827] transition-colors"
                 >
-                  <Zap className="h-3.5 w-3.5 fill-[#111827]" />
+                  <Zap className="h-3.5 w-3.5 fill-[#10B981] text-[#10B981]" />
                   Start free
                 </Link>
                 <Link
-                  to="/contact"
+                  to="/demo"
                   className="inline-flex items-center gap-1.5 h-9 px-4 rounded-xl bg-[#111827] hover:bg-[#1F2937] text-white text-xs font-semibold transition-colors shadow-sm"
                 >
                   <Calendar className="h-3.5 w-3.5" />
@@ -675,6 +711,18 @@ export function PublicLayout() {
                     </p>
                   </div>
                 </Link>
+                <Link
+                  to="/mcp"
+                  className="flex items-start gap-3 p-2 rounded-xl hover:bg-[#F8F9FB] transition-colors"
+                >
+                  <span className="h-7 w-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                    <Bot className="h-3.5 w-3.5" />
+                  </span>
+                  <div>
+                    <p className="text-xs font-semibold text-[#111827]">MCP Server</p>
+                    <p className="text-[11px] text-[#6B7280] mt-0.5">Use Neqtra from Claude or Cursor</p>
+                  </div>
+                </Link>
                 <a
                   href="/api/docs"
                   target="_blank"
@@ -699,8 +747,9 @@ export function PublicLayout() {
                   Company
                 </p>
                 {[
-                  { title: 'About', desc: 'Why we built Neqtra AI', to: '/features', icon: Info, color: 'bg-teal-500' },
+                  { title: 'About', desc: 'Why we built Neqtra AI', to: '/about', icon: Info, color: 'bg-teal-500' },
                   { title: 'Integrations', desc: 'Supported channels', to: '/integrations', icon: Plug, color: 'bg-indigo-500' },
+                  { title: 'Roadmap', desc: 'Shipped and next', to: '/roadmap', icon: Rocket, color: 'bg-violet-500' },
                   { title: 'Contact', desc: 'Talk to the team', to: '/contact', icon: PhoneCall, color: 'bg-orange-500' },
                   { title: 'Pricing', desc: 'Transparent plans', to: '/pricing', icon: Map, color: 'bg-emerald-500' },
                 ].map((item) => {
@@ -757,12 +806,10 @@ export function PublicLayout() {
                   <p className="text-[11px] text-[#6B7280] mt-1 leading-relaxed">
                     Set up in about five minutes. No credit card required.
                   </p>
-                  <Link
-                    to="/register"
+                  <SignUpLink
                     className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 hover:text-emerald-800 mt-3"
-                  >
-                    Start free <ArrowRight className="h-3 w-3" />
-                  </Link>
+                    icon={<ArrowRight className="h-3 w-3" />}
+                  />
                 </div>
               </div>
             </div>
@@ -790,6 +837,14 @@ export function PublicLayout() {
               </Link>
             </div>
             <div className="pt-3 border-t border-[#F1F3F6] flex flex-col gap-2">
+              {user?.isPlatformAdmin && (
+                <Link
+                  to="/admin"
+                  className="h-10 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111827] flex items-center justify-center"
+                >
+                  Admin
+                </Link>
+              )}
               {user ? (
                 <Link
                   to="/app"
@@ -803,13 +858,13 @@ export function PublicLayout() {
                     to="/login"
                     className="h-10 rounded-xl border border-[#E5E7EB] text-xs font-semibold text-[#111827] flex items-center justify-center"
                   >
-                    Log in
+                    Login
                   </Link>
                   <Link
                     to="/register"
                     className="h-10 rounded-xl bg-[#111827] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <Zap className="h-3.5 w-3.5" /> Start free
+                    <Zap className="h-3.5 w-3.5 text-[#10B981]" /> Start free
                   </Link>
                 </>
               )}
@@ -825,60 +880,92 @@ export function PublicLayout() {
       <footer className="border-t border-[#E5E7EB] bg-[#F8F9FB]">
         <div className="max-w-6xl mx-auto px-6 py-12 grid grid-cols-1 md:grid-cols-4 gap-8">
           <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <div className="h-7 w-7 rounded-md bg-[#111827] flex items-center justify-center text-white font-display font-bold text-xs">
-                N
-              </div>
-              <span className="font-display font-bold text-sm">
-                Neqtra <span className="text-[#10B981]">AI</span>
-              </span>
-            </div>
+            <Link to="/" className="inline-flex items-center">
+              <img
+                src="/neqtra-logo.png"
+                alt="Neqtra AI"
+                className="h-6 w-auto object-contain"
+              />
+            </Link>
             <p className="text-xs text-[#6B7280] leading-relaxed">
-              Your AI Sales Team. Always On. Autonomous multi-tenant AI sales and lead management
-              built for modern revenue teams and agencies.
+              {studioNav?.footerTagline ??
+                'Your AI Sales Team. Always On. Autonomous multi-tenant AI sales and lead management built for modern revenue teams and agencies.'}
             </p>
           </div>
 
-          <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
-              Product
-            </h4>
-            <ul className="space-y-2 text-xs text-[#4B5563]">
-              <li><Link to="/features" className="hover:text-[#111827]">Features</Link></li>
-              <li><Link to="/ai-agents" className="hover:text-[#111827]">AI Agents</Link></li>
-              <li><Link to="/integrations" className="hover:text-[#111827]">Integrations</Link></li>
-              <li><Link to="/pricing" className="hover:text-[#111827]">Pricing</Link></li>
-            </ul>
-          </div>
+          {studioNav ? (
+            studioNav.footerColumns.slice(0, 3).map((col) => (
+              <div key={col.id}>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
+                  {col.heading}
+                </h4>
+                <ul className="space-y-2 text-xs text-[#4B5563]">
+                  {col.links.map((l) => (
+                    <li key={`${l.to}-${l.label}`}>
+                      <Link to={l.to} className="hover:text-[#111827]">
+                        {l.label}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))
+          ) : (
+            <>
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
+                    Product
+                  </h4>
+                  <ul className="space-y-2 text-xs text-[#4B5563]">
+                    <li><Link to="/features" className="hover:text-[#111827]">Features</Link></li>
+                    <li><Link to="/ai-agents" className="hover:text-[#111827]">AI Agents</Link></li>
+                    <li><Link to="/integrations" className="hover:text-[#111827]">Integrations</Link></li>
+                    <li><Link to="/pricing" className="hover:text-[#111827]">Pricing</Link></li>
+                    <li><Link to="/mcp" className="hover:text-[#111827]">MCP Server</Link></li>
+                  </ul>
+                </div>
 
-          <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
-              Company
-            </h4>
-            <ul className="space-y-2 text-xs text-[#4B5563]">
-              <li><Link to="/contact" className="hover:text-[#111827]">Contact Sales</Link></li>
-              <li><Link to="/login" className="hover:text-[#111827]">Sign In</Link></li>
-              <li><Link to="/register" className="hover:text-[#111827]">Create Account</Link></li>
-            </ul>
-          </div>
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
+                    Company
+                  </h4>
+                  <ul className="space-y-2 text-xs text-[#4B5563]">
+                    <li><Link to="/about" className="hover:text-[#111827]">About</Link></li>
+                    <li><Link to="/roadmap" className="hover:text-[#111827]">Roadmap</Link></li>
+                    <li><Link to="/demo" className="hover:text-[#111827]">Book a demo</Link></li>
+                    <li><Link to="/contact" className="hover:text-[#111827]">Contact Sales</Link></li>
+                    {user ? (
+                      <li><Link to="/app" className="hover:text-[#111827]">Open Dashboard</Link></li>
+                    ) : (
+                      <>
+                        <li><Link to="/login" className="hover:text-[#111827]">Login</Link></li>
+                        <li><Link to="/register" className="hover:text-[#111827]">Sign up</Link></li>
+                      </>
+                    )}
+                  </ul>
+                </div>
 
-          <div>
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
-              Legal
-            </h4>
-            <ul className="space-y-2 text-xs text-[#4B5563]">
-              <li><Link to="/privacy" className="hover:text-[#111827]">Privacy Policy</Link></li>
-              <li><Link to="/terms" className="hover:text-[#111827]">Terms of Service</Link></li>
-            </ul>
-          </div>
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-[#111827] mb-3">
+                    Legal
+                  </h4>
+                  <ul className="space-y-2 text-xs text-[#4B5563]">
+                    <li><Link to="/privacy" className="hover:text-[#111827]">Privacy Policy</Link></li>
+                    <li><Link to="/terms" className="hover:text-[#111827]">Terms of Service</Link></li>
+                    <li><Link to="/cookies" className="hover:text-[#111827]">Cookies</Link></li>
+                  </ul>
+                </div>
+            </>
+          )}
         </div>
         <div className="border-t border-[#E5E7EB]">
           <div className="max-w-6xl mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between text-xs text-[#6B7280]">
-            <span>© {new Date().getFullYear()} Neqtra AI. All rights reserved.</span>
+            <span>© {new Date().getFullYear()}{' '}
+              {studioNav?.copyrightText ?? 'Neqtra AI. All rights reserved.'}</span>
             <span>Built for strict multi-tenant security &amp; human-in-the-loop control.</span>
           </div>
         </div>
       </footer>
-    </div>
+    </ThemeTokenScope>
   );
 }

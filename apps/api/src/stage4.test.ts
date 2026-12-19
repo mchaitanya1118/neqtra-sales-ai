@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import request from 'supertest';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@neqtra/database';
+import { acceptAnyKey } from './test-fetch.js';
 import {
   buildGmailRawMime,
   generatePkcePair,
@@ -107,7 +108,10 @@ describe('Stage 4 — Integration Hub, OAuth/PKCE, Webhooks, CRM Mappings, Calen
   });
 
   it('OAuth callback rejects invalid/replayed OAuth state & Gmail connect reports missing env credentials honestly', async () => {
-    const badCb = await request(app).get('/api/v1/integrations/gmail/callback?state=fake&code=123');
+    const badCb = await authA(request(app).post('/api/v1/integrations/oauth/complete')).send({
+      state: 'fake',
+      code: '123',
+    });
     expect(badCb.status).toBe(400);
     expect(badCb.body.error.code).toBe('INVALID_OAUTH_STATE');
 
@@ -119,12 +123,18 @@ describe('Stage 4 — Integration Hub, OAuth/PKCE, Webhooks, CRM Mappings, Calen
   });
 
   it('Encrypted credential storage, CRM field mappings & conflict resolution policies', async () => {
-    const saveRes = await authA(request(app).post('/api/v1/integrations/hubspot/connect')).send({
+    const hubspot = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ portalId: 42 }));
+    const saveRes = await acceptAnyKey(() =>
+      authA(request(app).post('/api/v1/integrations/hubspot/connect')).send({
       displayName: 'Acme HubSpot',
       credentials: { apiKey: 'pat-na1-secret-hubspot-key' },
-    });
+    })
+    );
     expect(saveRes.status).toBe(201);
-    expect(saveRes.body.data.status).toBe('AWAITING_CREDENTIALS');
+    hubspot.mockRestore();
+    expect(saveRes.body.data.status).toBe('CONNECTED');
     expect(JSON.stringify(saveRes.body)).not.toContain('pat-na1-secret-hubspot-key');
     integrationAId = saveRes.body.data.id;
 
@@ -164,20 +174,37 @@ describe('Stage 4 — Integration Hub, OAuth/PKCE, Webhooks, CRM Mappings, Calen
     expect(challenge.status).toBe(200);
     expect(challenge.text).toBe('CHALLENGE_OK');
 
-    // Unsigned inbound webhook rejected
-    const unsigned = await request(app)
+    // Missing integrationId is rejected (no global shared inbound webhook secret)
+    const missingInteg = await request(app)
       .post('/api/v1/integrations/inbound/instantly')
+      .send({ eventType: 'reply.received' });
+    expect(missingInteg.status).toBe(400);
+
+    // Connect an Instantly integration to receive a unique encrypted per-integration webhook secret
+    const integRes = await acceptAnyKey(() =>
+      authA(request(app).post('/api/v1/integrations/instantly/connect')).send({
+      displayName: 'Stage4 Instantly',
+      credentials: { apiKey: `inst_stage4_${runId}` },
+    })
+    );
+    expect(integRes.status).toBe(201);
+    const integId = integRes.body.data.id as string;
+    const secret = integRes.body.data.webhookSecret as string;
+    expect(secret).toBeTruthy();
+
+    // Unsigned inbound webhook against per-integration endpoint rejected
+    const unsigned = await request(app)
+      .post(`/api/v1/integrations/inbound/instantly/${integId}`)
       .send({ eventType: 'reply.received' });
     expect(unsigned.status).toBe(401);
 
     // Valid HMAC signed inbound webhook accepted & duplicate idempotency deduplicated
-    const secret = process.env.INBOUND_WEBHOOK_SECRET || env.JWT_SECRET;
     const body = { eventType: 'reply.received', leadEmail: `test-${runId}@acme.io` };
     const { signatureHeader } = signWebhookPayload(JSON.stringify(body), secret);
     const idem = `wh-idem-${runId}`;
 
     const first = await request(app)
-      .post('/api/v1/integrations/inbound/instantly')
+      .post(`/api/v1/integrations/inbound/instantly/${integId}`)
       .set('X-Neqtra-Signature', signatureHeader)
       .set('X-Idempotency-Key', idem)
       .send(body);
@@ -185,7 +212,7 @@ describe('Stage 4 — Integration Hub, OAuth/PKCE, Webhooks, CRM Mappings, Calen
     expect(first.body.data.duplicate).toBe(false);
 
     const dup = await request(app)
-      .post('/api/v1/integrations/inbound/instantly')
+      .post(`/api/v1/integrations/inbound/instantly/${integId}`)
       .set('X-Neqtra-Signature', signatureHeader)
       .set('X-Idempotency-Key', idem)
       .send(body);

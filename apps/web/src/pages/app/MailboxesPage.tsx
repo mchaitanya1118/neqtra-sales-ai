@@ -20,6 +20,7 @@ import {
   Plug,
 } from 'lucide-react';
 import { api, ApiClientError } from '../../lib/api';
+import { startOneClickConnect } from '../../lib/integrations';
 import { useAuthStore } from '../../store/auth';
 import { useToastStore } from '../../store/toast';
 import { Badge, Skeleton } from '../../components/ui/Primitives';
@@ -78,35 +79,12 @@ export function MailboxesPage() {
   });
 
   const startOAuthMutation = useMutation({
-    mutationFn: ({
-      providerKey,
-      accountKind,
-    }: {
-      providerKey: DirectProvider;
-      accountKind: AccountType;
-    }) =>
-      api.post<{ authorizationUrl?: string }>(`/integrations/${providerKey}/connect`, {
-        displayName:
-          providerKey === 'gmail'
-            ? accountKind === 'work'
-              ? 'Google Workspace Mailbox'
-              : 'Personal Gmail'
-            : accountKind === 'work'
-              ? 'Microsoft 365 Mailbox'
-              : 'Personal Outlook',
-      }),
-    onSuccess: (res) => {
-      if (res.authorizationUrl) {
-        window.location.href = res.authorizationUrl;
-      }
-    },
+    mutationFn: ({ providerKey }: { providerKey: DirectProvider; accountKind: AccountType }) =>
+      startOneClickConnect(providerKey),
     onError: (err) => {
       pushToast({
-        title: 'OAuth configuration required',
-        description:
-          err instanceof ApiClientError
-            ? err.message
-            : 'Configure Google or Microsoft OAuth client credentials in the backend .env.',
+        title: 'Could not start sign-in',
+        description: err instanceof ApiClientError ? err.message : 'Please try again.',
         variant: 'warning',
       });
     },
@@ -160,15 +138,31 @@ export function MailboxesPage() {
     }
   };
 
+  const outboundSet = new Set([
+    ...OUTBOUND_PROVIDERS,
+    'smartlead',
+    'instantly',
+    'email_bison',
+    'emailbison',
+    'plusvibe',
+    'lemlist',
+  ]);
+  const linkedinSet = new Set([
+    ...LINKEDIN_PROVIDERS,
+    'heyreach',
+    'expandi',
+    'aimfox',
+    'getsales',
+  ]);
   const allConnections = integrationsQuery.data ?? [];
   const directConnections = allConnections.filter((c) =>
     DIRECT_PROVIDERS.includes((c.provider ?? '').toLowerCase())
   );
   const outboundConnections = allConnections.filter((c) =>
-    OUTBOUND_PROVIDERS.includes((c.provider ?? '').toLowerCase())
+    outboundSet.has((c.provider ?? '').toLowerCase())
   );
   const linkedinConnections = allConnections.filter((c) =>
-    LINKEDIN_PROVIDERS.includes((c.provider ?? '').toLowerCase())
+    linkedinSet.has((c.provider ?? '').toLowerCase())
   );
 
   const googleClientId =

@@ -80,18 +80,29 @@ enum IntegrationProvider {
   INSTANTLY
   SMARTLEAD
   LEMLIST
+  EMAIL_BISON
+  PLUSVIBE
   LINKEDIN_PARTNER
+  HEYREACH
+  EXPANDI
+  AIMFOX
+  GETSALES
   SLACK
   WHATSAPP_BUSINESS
   HUBSPOT
   SALESFORCE
   PIPEDRIVE
+  GOHIGHLEVEL
+  CLOSE
+  ATTIO
   GOOGLE_SHEETS
   CAL_COM
   CALENDLY
   GOOGLE_CALENDAR
   MICROSOFT_CALENDAR
   N8N
+  FIRECRAWL
+  AIRSCALE
   WEBHOOK
 }
 
@@ -125,6 +136,20 @@ enum ConversationStatus {
   FOLLOW_UP_REQUIRED
   ARCHIVED
   CLOSED
+}
+
+enum MailFolder {
+  INBOX
+  PROMOTIONS
+  MARKETING
+  SPAM
+  TRASH
+}
+
+enum AutoReplyMode {
+  OFF
+  DRAFT
+  SEND
 }
 
 enum InvitationStatus {
@@ -185,6 +210,16 @@ enum MessageDeliveryStatus {
   DELIVERED
   FAILED
   BOUNCED
+  UNKNOWN
+}
+
+/// G10 outbox: one row per logical outbound message. See OutboundDelivery.
+enum OutboundDeliveryState {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  UNKNOWN
 }
 
 enum ApprovalStatus {
@@ -219,6 +254,13 @@ enum ExecutionStatus {
   CANCELLED
 }
 
+/// What happens when a customer picks a time in an email
+enum AgentBookingMode {
+  OFF
+  APPROVAL
+  AUTO
+}
+
 enum MeetingStatus {
   PROPOSED
   CONFIRMED
@@ -237,51 +279,73 @@ model User {
   email           String    @unique
   passwordHash    String
   fullName        String
-  avatarUrl       String?
-  isPlatformAdmin Boolean   @default(false)
-  emailVerified   Boolean   @default(false)
-  lastLoginAt     DateTime?
-  deletedAt       DateTime?
-  createdAt       DateTime  @default(now())
-  updatedAt       DateTime  @updatedAt
+  avatarUrl        String?
+  /// Shown to customers of meetings this person is assigned to
+  jobTitle         String?
+  phone            String?
+  isPlatformAdmin  Boolean   @default(false)
+  adminPermissions  String[]  @default([])
+  sessionsRevokedAt DateTime?
+  emailVerified    Boolean   @default(false)
+  lastLoginAt      DateTime?
+  deletedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
-  memberships           OrganizationMember[]
-  refreshTokens         RefreshToken[]
-  assignedLeads         Lead[]                @relation("LeadOwner")
-  assignedConversations Conversation[]        @relation("ConversationAssignee")
-  sentMessages          Message[]             @relation("MessageSenderUser")
-  reviewedApprovals     ApprovalRequest[]     @relation("ApprovalReviewer")
-  notifications         Notification[]
-  activityLogs          ActivityLog[]
-  auditLogs             AuditLog[]
-  internalNotes         InternalNote[]
-  activityEvents        ActivityEvent[]
-  sentInvitations       TeamInvitation[]      @relation("InvitationSender")
-  conversationAssigns   ConversationAssignment[] @relation("AssignmentTarget")
-  assignedOthers        ConversationAssignment[] @relation("AssignmentActor")
+  memberships             OrganizationMember[]
+  refreshTokens           RefreshToken[]
+  assignedLeads           Lead[]                  @relation("LeadOwner")
+  assignedConversations   Conversation[]          @relation("ConversationAssignee")
+  sentMessages            Message[]               @relation("MessageSenderUser")
+  reviewedApprovals       ApprovalRequest[]       @relation("ApprovalReviewer")
+  notifications           Notification[]
+  activityLogs            ActivityLog[]
+  auditLogs               AuditLog[]
+  internalNotes           InternalNote[]
+  activityEvents          ActivityEvent[]
+  sentInvitations         TeamInvitation[]        @relation("InvitationSender")
+  conversationAssigns     ConversationAssignment[] @relation("AssignmentTarget")
+  assignedOthers          ConversationAssignment[] @relation("AssignmentActor")
+  adminNotesAuthored      TenantAdminNote[]
+  impersonationsInitiated ImpersonationSession[]  @relation("ImpersonationAdmin")
+  impersonationsReceived  ImpersonationSession[]  @relation("ImpersonationTarget")
+  supportTicketsAssigned  SupportTicket[]         @relation("SupportAssignee")
+  creditAdjustmentsMade     AdminCreditAdjustment[]
+  createdApiKeys            APIKey[]                  @relation("APIKeyCreator")
+  experienceVersionsCreated ExperienceConfigVersion[] @relation("ExperienceAuthor")
+  experienceVersionsPub     ExperienceConfigVersion[] @relation("ExperiencePublisher")
+  mediaAssetsCreated        ExperienceMediaAsset[]    @relation("MediaAssetCreator")
+  announcementsCreated      PlatformAnnouncement[]    @relation("AnnouncementCreator")
+  hostedMeetings          Meeting[]
+  hostedMeetingTypes      MeetingType[]
+  pushDevices             PushDevice[]
 
   @@index([email])
 }
 
 model RefreshToken {
-  id        String    @id @default(uuid()) @db.Uuid
-  userId    String    @db.Uuid
-  tokenHash String    @unique
-  userAgent String?
-  ipAddress String?
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  tokenHash    String    @unique
+  familyId     String?   @db.Uuid
+  replacedById String?   @db.Uuid
+  userAgent    String?
+  ipAddress    String?
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([familyId])
   @@index([expiresAt])
 }
 
 model Organization {
   id               String    @id @default(uuid()) @db.Uuid
   name             String
+  outboundDeliveries OutboundDelivery[]
   slug             String    @unique
   status           OrgStatus @default(TRIAL)
   billingEmail     String?
@@ -301,9 +365,16 @@ model Organization {
   auditLogs       AuditLog[]
   activityLogs    ActivityLog[]
   notifications   Notification[]
-  webhookEvents   WebhookEvent[]
-  featureFlags    FeatureFlag[]
-  teamInvitations TeamInvitation[]
+  webhookEvents         WebhookEvent[]
+  featureFlags          FeatureFlag[]
+  teamInvitations       TeamInvitation[]
+  adminNotes            TenantAdminNote[]
+  supportTickets        SupportTicket[]
+  impersonationSessions  ImpersonationSession[]
+  creditAdjustments      AdminCreditAdjustment[]
+  experienceVersions     ExperienceConfigVersion[]
+  experiencePointers     ExperienceActivePointer[]
+  platformAnnouncements  PlatformAnnouncement[]
 
   @@index([slug])
   @@index([status])
@@ -364,6 +435,9 @@ model Workspace {
   timezone        String    @default("UTC")
   defaultLanguage String    @default("en")
   companyProfile  Json?
+  autoReplyMode   AutoReplyMode @default(OFF)
+  /// Only email received after this moment is answered automatically
+  autoReplySince  DateTime?
   deletedAt       DateTime?
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -384,11 +458,14 @@ model Workspace {
   followUps           FollowUp[]
   calendarConnections CalendarConnection[]
   meetings            Meeting[]
+  bookingPage         BookingPage?
+  meetingTypes        MeetingType[]
   usageRecords        UsageRecord[]
   apiKeys             APIKey[]
   leadCustomFields    LeadCustomField[]
   deals               Deal[]
   conversationTags    ConversationTag[]
+  inboxFolderRules    InboxFolderRule[]
   internalNotes       InternalNote[]
   activityEvents      ActivityEvent[]
 
@@ -421,7 +498,8 @@ model Plan {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  subscriptions Subscription[]
+  subscriptions      Subscription[]
+  experienceVersions ExperienceConfigVersion[]
 }
 
 model Subscription {
@@ -800,6 +878,8 @@ model AIUsageRecord {
   actualCostUsd    Float?
   estimatedCostUsd Float          @default(0)
   latencyMs        Int            @default(0)
+  creditsDeducted  Int            @default(1)
+  idempotencyKey   String?        @unique
   success          Boolean        @default(true)
   errorMessage     String?
   createdAt        DateTime       @default(now())
@@ -934,9 +1014,12 @@ model Integration {
   workspaceId    String              @db.Uuid
   provider       IntegrationProvider
   displayName    String
-  status         ConnectionStatus    @default(AWAITING_CREDENTIALS)
-  settings       Json?
-  lastTestedAt   DateTime?
+  status                 ConnectionStatus    @default(AWAITING_CREDENTIALS)
+  settings               Json?
+  encryptedWebhookSecret String?
+  webhookSecretVersion   Int                 @default(1)
+  webhookSecretRotatedAt DateTime?
+  lastTestedAt           DateTime?
   lastSyncedAt   DateTime?
   lastError      String?
   createdAt      DateTime            @default(now())
@@ -954,6 +1037,7 @@ model Integration {
   conflicts     SyncConflict[]
   emailAccounts EmailAccount[]
   webhookEvents WebhookEvent[]
+  meetings      Meeting[]
 
   @@index([organizationId, workspaceId])
   @@index([workspaceId, provider])
@@ -1307,7 +1391,7 @@ model Lead {
   tags           LeadTagLink[]
   deals          Deal[]
   followUps      FollowUp[]
-  meetings       Meeting[]
+  meetings        Meeting[]
   internalNotes  InternalNote[]
   activityEvents ActivityEvent[]
 
@@ -1404,6 +1488,10 @@ model Conversation {
   tags           String[]           @default([])
   snoozedUntil   DateTime?
   lastMessageAt  DateTime?
+  lastMessageDirection MessageDirection?
+  folder         MailFolder         @default(INBOX)
+  folderReason   String?
+  folderLocked   Boolean            @default(false)
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
 
@@ -1411,13 +1499,16 @@ model Conversation {
   contact         Contact                  @relation(fields: [contactId], references: [id], onDelete: Cascade)
   assignedTo      User?                    @relation("ConversationAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
   messages        Message[]
+  outboundDeliveries OutboundDelivery[]
   approvals       ApprovalRequest[]
   assignments     ConversationAssignment[]
   tagLinks        ConversationTagLink[]
   internalNotes   InternalNote[]
   activityEvents  ActivityEvent[]
+  meetings        Meeting[]
 
   @@index([organizationId, workspaceId, lastMessageAt])
+  @@index([workspaceId, folder, lastMessageAt])
   @@index([workspaceId, status])
   @@index([assignedToId])
 }
@@ -1481,6 +1572,23 @@ model ConversationTag {
   conversations ConversationTagLink[]
 
   @@unique([workspaceId, name])
+}
+
+/// "Always file mail from this sender/domain in this folder."
+model InboxFolderRule {
+  id             String     @id @default(uuid()) @db.Uuid
+  organizationId String     @db.Uuid
+  workspaceId    String     @db.Uuid
+  matchType      String // SENDER | DOMAIN
+  value          String
+  folder         MailFolder
+  createdById    String?    @db.Uuid
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, matchType, value])
 }
 
 model ConversationTagLink {
@@ -1598,6 +1706,8 @@ model ApprovalRequest {
   agentId         String?        @db.Uuid
   proposedReply   String
   editedReply     String?
+  /// Booked together with the reply: { typeId, title, start, end, timezone }
+  proposedMeeting Json?
   status          ApprovalStatus @default(PENDING)
   reviewedById    String?        @db.Uuid
   reviewedAt      DateTime?
@@ -1881,6 +1991,79 @@ model CalendarConnection {
   @@index([organizationId, workspaceId])
 }
 
+/// When and how guests can book time with this workspace
+model BookingPage {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String   @unique @db.Uuid
+  slug           String   @unique
+  enabled        Boolean  @default(false)
+  offerInReplies Boolean  @default(true)
+  timezone       String   @default("UTC")
+  /// Seven entries, Sunday first: { start: "09:00", end: "17:00" }, or null for a day off
+  workingHours   Json
+  /// Holidays and special hours: [{ from, to, hours: { start, end } | null }]
+  dateOverrides  Json     @default("[]")
+  bufferMin      Int      @default(10)
+  minNoticeHours Int      @default(4)
+  maxDaysAhead   Int      @default(30)
+  /// Calendars besides the main one whose events also block time
+  extraCalendars  String[]         @default([])
+  agentBooking    AgentBookingMode @default(APPROVAL)
+  /// Email customers the link and their contact person when a meeting is booked
+  sendDetails     Boolean          @default(true)
+  remindersOn     Boolean          @default(false)
+  reminderMinutes Int[]            @default([1440, 60])
+  /// Null means the standard wording
+  reminderSubject String?
+  reminderText    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+}
+
+/// A kind of meeting that guests can choose, with its own link
+model MeetingType {
+  id           String   @id @default(uuid()) @db.Uuid
+  workspaceId  String   @db.Uuid
+  slug         String
+  name         String
+  description  String?
+  durationMin  Int      @default(30)
+  /// Same shape as BookingPage.workingHours; null uses the general hours
+  workingHours Json?
+  enabled      Boolean  @default(true)
+  position     Int      @default(0)
+  /// Who takes these meetings; null means whoever handles the customer
+  hostId       String?  @db.Uuid
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  host      User?     @relation(fields: [hostId], references: [id], onDelete: SetNull)
+  meetings  Meeting[]
+
+  @@unique([workspaceId, slug])
+}
+
+/// Claims a reminder before it is sent, so that nobody gets the same one twice
+model MeetingReminder {
+  id            String   @id @default(uuid()) @db.Uuid
+  meetingId     String   @db.Uuid
+  minutesBefore Int
+  startTime     DateTime
+  /// SENDING, SENT, FAILED or SKIPPED
+  status        String
+  attempts      Int      @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  meeting Meeting @relation(fields: [meetingId], references: [id], onDelete: Cascade)
+
+  @@unique([meetingId, minutesBefore, startTime])
+}
+
 model Meeting {
   id                   String        @id @default(uuid()) @db.Uuid
   organizationId       String        @db.Uuid
@@ -1894,6 +2077,23 @@ model Meeting {
   timezone             String        @default("UTC")
   meetingUrl           String?
   externalEventId      String?
+  /// The connected calendar that holds the event
+  integrationId        String?       @db.Uuid
+  conversationId       String?       @db.Uuid
+  guestName            String?
+  guestEmail           String?
+  /// The guest's answer to the invitation, as reported by the calendar
+  guestResponse        String?
+  /// Lets the guest move or cancel without signing in
+  manageToken          String?       @unique
+  guestTimezone        String?
+  meetingTypeId        String?       @db.Uuid
+  /// The team member the customer will speak with
+  hostId               String?       @db.Uuid
+  /// When the customer was emailed the link and the contact person
+  detailsSentAt        DateTime?
+  /// When the current time was chosen; reminders due before that are not sent
+  scheduledAt          DateTime      @default(now())
   status               MeetingStatus @default(PROPOSED)
   idempotencyKey       String?       @unique
   createdAt            DateTime      @default(now())
@@ -1902,6 +2102,11 @@ model Meeting {
   workspace          Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
   lead               Lead?               @relation(fields: [leadId], references: [id], onDelete: SetNull)
   calendarConnection CalendarConnection? @relation(fields: [calendarConnectionId], references: [id], onDelete: SetNull)
+  host               User?               @relation(fields: [hostId], references: [id], onDelete: SetNull)
+  meetingType        MeetingType?        @relation(fields: [meetingTypeId], references: [id], onDelete: SetNull)
+  reminders          MeetingReminder[]
+  integration        Integration?        @relation(fields: [integrationId], references: [id], onDelete: SetNull)
+  conversation       Conversation?       @relation(fields: [conversationId], references: [id], onDelete: SetNull)
 
   @@index([organizationId, workspaceId, startTime])
 }
@@ -1909,6 +2114,23 @@ model Meeting {
 // ============================================================================
 // OBSERVABILITY, SECURITY, NOTIFICATIONS & PLATFORM CONTROLS
 // ============================================================================
+
+/// A phone or computer that gets notifications while Neqtra is closed.
+model PushDevice {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  label     String
+  types     String[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
 
 model Notification {
   id             String    @id @default(uuid()) @db.Uuid
@@ -1918,13 +2140,19 @@ model Notification {
   title          String
   body           String
   linkUrl        String?
+  /// The workspace the link belongs to
+  workspaceId    String?   @db.Uuid
+  /// What it is about. Nobody gets two open alerts about the same thing.
+  dedupeKey      String?
   readAt         DateTime?
   createdAt      DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@unique([userId, dedupeKey])
   @@index([userId, readAt, createdAt])
+  @@index([dedupeKey])
 }
 
 model ActivityLog {
@@ -1983,32 +2211,37 @@ model WebhookEvent {
 }
 
 model APIKey {
-  id             String    @id @default(uuid()) @db.Uuid
-  organizationId String    @db.Uuid
-  workspaceId    String?   @db.Uuid
-  name           String
-  keyPrefix      String
-  keyHash        String    @unique
-  scopes         String[]  @default([])
-  lastUsedAt     DateTime?
-  expiresAt      DateTime?
-  revokedAt      DateTime?
-  createdAt      DateTime  @default(now())
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @db.Uuid
+  workspaceId     String?   @db.Uuid
+  createdByUserId String?   @db.Uuid
+  name            String
+  keyPrefix       String
+  keyHash         String    @unique
+  scopes          String[]  @default([])
+  lastUsedAt      DateTime?
+  expiresAt       DateTime?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   workspace    Workspace?   @relation(fields: [workspaceId], references: [id], onDelete: SetNull)
+  createdBy    User?        @relation("APIKeyCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
 
   @@index([organizationId])
+  @@index([organizationId, createdByUserId])
 }
 
 model FeatureFlag {
-  id             String   @id @default(uuid()) @db.Uuid
-  organizationId String?  @db.Uuid
-  key            String
-  enabled        Boolean  @default(false)
-  description    String?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
+  id               String   @id @default(uuid()) @db.Uuid
+  organizationId   String?  @db.Uuid
+  key              String
+  enabled          Boolean  @default(false)
+  description      String?
+  rolloutPercent   Int      @default(100)
+  allowedPlanCodes String[] @default([])
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -2038,6 +2271,7 @@ model BillingWebhookEvent {
   id              String          @id @default(uuid()) @db.Uuid
   provider        BillingProvider
   externalEventId String          @unique
+  payloadHash     String?
   eventType       String
   verified        Boolean         @default(false)
   payload         Json
@@ -2045,6 +2279,7 @@ model BillingWebhookEvent {
   error           String?
   createdAt       DateTime        @default(now())
 
+  @@unique([provider, payloadHash])
   @@index([provider, createdAt])
 }
 
@@ -2075,4 +2310,247 @@ model ReportExecution {
   report SavedReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
 
   @@index([reportId, createdAt])
+}
+
+// ============================================================================
+// SUPER ADMIN OPERATIONS, SUPPORT, SETTINGS & IMPERSONATION
+// ============================================================================
+
+model TenantAdminNote {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  authorId       String   @db.Uuid
+  content        String
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  author         User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+model PlatformSetting {
+  id           String   @id @default(uuid()) @db.Uuid
+  key          String   @unique
+  value        Json
+  description  String?
+  isPublicSafe Boolean  @default(false)
+  updatedById  String?  @db.Uuid
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model SupportTicket {
+  id              String    @id @default(uuid()) @db.Uuid
+  organizationId  String    @db.Uuid
+  workspaceId     String?   @db.Uuid
+  subject         String
+  description     String
+  severity        String    @default("MEDIUM")
+  status          String    @default("OPEN")
+  assignedAdminId String?   @db.Uuid
+  internalNotes   String?
+  resolutionNotes String?
+  resolvedAt      DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  organization  Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedAdmin User?        @relation("SupportAssignee", fields: [assignedAdminId], references: [id], onDelete: SetNull)
+
+  @@index([status, severity])
+  @@index([organizationId, createdAt])
+}
+
+model ImpersonationSession {
+  id             String    @id @default(uuid()) @db.Uuid
+  adminUserId    String    @db.Uuid
+  targetUserId   String    @db.Uuid
+  organizationId String    @db.Uuid
+  reason         String
+  tokenHash      String    @unique
+  expiresAt      DateTime
+  endedAt        DateTime?
+  createdAt      DateTime  @default(now())
+
+  adminUser    User         @relation("ImpersonationAdmin", fields: [adminUserId], references: [id], onDelete: Cascade)
+  targetUser   User         @relation("ImpersonationTarget", fields: [targetUserId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([adminUserId, createdAt])
+  @@index([organizationId, expiresAt])
+}
+
+model AdminCreditAdjustment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  adminUserId    String   @db.Uuid
+  idempotencyKey String   @unique
+  deltaCredits   Int
+  balanceBefore  Int
+  balanceAfter   Int
+  reason         String
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  adminUser    User         @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, createdAt])
+}
+
+enum ExperienceScopeType {
+  GLOBAL
+  PLAN
+  ORGANIZATION
+}
+
+enum ExperienceDomain {
+  BRAND_TOKENS
+  WEBSITE_NAV
+  WEBSITE_PAGE
+  APP_EXPERIENCE
+  COMPONENT_TEMPLATE
+}
+
+enum ExperienceVersionStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+model ExperienceConfigVersion {
+  id             String                  @id @default(uuid()) @db.Uuid
+  scopeType      ExperienceScopeType     @default(GLOBAL)
+  organizationId String?                 @db.Uuid
+  planId         String?                 @db.Uuid
+  domain         ExperienceDomain
+  slugOrKey      String
+  version        Int
+  status         ExperienceVersionStatus @default(DRAFT)
+  schemaVersion  Int                     @default(1)
+  configJson     Json
+  checksum       String
+  releaseNotes   String?
+  createdById    String                  @db.Uuid
+  publishedById  String?                 @db.Uuid
+  publishedAt    DateTime?
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  organization  Organization?            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  plan          Plan?                    @relation(fields: [planId], references: [id], onDelete: Cascade)
+  createdBy     User                     @relation("ExperienceAuthor", fields: [createdById], references: [id])
+  publishedBy   User?                    @relation("ExperiencePublisher", fields: [publishedById], references: [id])
+  activePointer ExperienceActivePointer?
+
+  @@unique([scopeType, organizationId, planId, domain, slugOrKey, version])
+  @@index([domain, slugOrKey, status])
+  @@index([organizationId, status])
+}
+
+model ExperienceActivePointer {
+  id              String              @id @default(uuid()) @db.Uuid
+  scopeKey        String              @unique
+  scopeType       ExperienceScopeType
+  organizationId  String?             @db.Uuid
+  planId          String?             @db.Uuid
+  domain          ExperienceDomain
+  slugOrKey       String
+  activeVersionId String              @unique @db.Uuid
+  updatedAt       DateTime            @updatedAt
+
+  activeVersion ExperienceConfigVersion @relation(fields: [activeVersionId], references: [id])
+  organization  Organization?           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, domain])
+}
+
+model ExperienceMediaAsset {
+  id          String   @id @default(uuid()) @db.Uuid
+  storageKey  String   @unique
+  publicUrl   String
+  filename    String
+  mimeType    String
+  sizeBytes   Int
+  altText     String   @default("")
+  createdById String   @db.Uuid
+  createdAt   DateTime @default(now())
+
+  createdBy User @relation("MediaAssetCreator", fields: [createdById], references: [id])
+}
+
+model PlatformAnnouncement {
+  id             String              @id @default(uuid()) @db.Uuid
+  scopeType      ExperienceScopeType @default(GLOBAL)
+  organizationId String?             @db.Uuid
+  planCode       String?
+  title          String
+  message        String
+  variant        String              @default("info")
+  ctaLabel       String?
+  ctaPath        String?
+  dismissible    Boolean             @default(true)
+  isActive       Boolean             @default(true)
+  startsAt       DateTime?
+  endsAt         DateTime?
+  createdById    String              @db.Uuid
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User          @relation("AnnouncementCreator", fields: [createdById], references: [id])
+
+  @@index([scopeType, isActive])
+  @@index([organizationId, isActive])
+}
+
+/// Durable outbound delivery intent (G10 transactional outbox). Written before the provider is
+/// called; the state machine guarantees an UNKNOWN outcome is never re-sent automatically.
+model OutboundDelivery {
+  id                     String                @id @default(uuid()) @db.Uuid
+  organizationId         String                @db.Uuid
+  workspaceId            String                @db.Uuid
+  /// Unique per (organization, scope, key). Scope is the caller's workspace id, or the literal
+  /// 'org' for organization-level callers: never NULL, because NULLs never collide in a unique index.
+  idempotencyScope       String
+  idempotencyKey         String
+  /// AI_AUTONOMOUS | APPROVAL | MANUAL | EXTERNAL_API | SEQUENCE
+  source                 String
+  conversationId         String?               @db.Uuid
+  contactId              String                @db.Uuid
+  approvalRequestId      String?               @db.Uuid
+  enrollmentId           String?               @db.Uuid
+  senderUserId           String?               @db.Uuid
+  messageId              String?               @unique @db.Uuid
+  channel                String
+  recipientAddress       String
+  subject                String?
+  bodyText               String
+  bodyHtml               String?
+  threadId               String?
+  state                  OutboundDeliveryState @default(PENDING)
+  attempts               Int                   @default(0)
+  leaseOwner             String?
+  leaseExpiresAt         DateTime?
+  dispatchStartedAt      DateTime?
+  providerName           String?
+  providerMessageId      String?
+  providerAcceptedAt     DateTime?
+  providerHttpStatus     Int?
+  failureCode            String?
+  lastError              String?
+  metadata               Json?
+  reconciledAt           DateTime?
+  reconciledById         String?               @db.Uuid
+  reconciliationEvidence String?
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, idempotencyScope, idempotencyKey])
+  @@index([state, leaseExpiresAt])
+  @@index([state, updatedAt])
+  @@index([organizationId, state])
 }

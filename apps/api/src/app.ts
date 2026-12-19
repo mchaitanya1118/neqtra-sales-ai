@@ -7,6 +7,7 @@ import swaggerUi from 'swagger-ui-express';
 import { prisma } from '@neqtra/database';
 import { env } from './config/env.js';
 import { openApiSpec } from './lib/openapi.js';
+import { getRedisHealth } from './lib/redis.js';
 import { errorHandler } from './middleware/error-handler.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { organizationsRouter } from './modules/organizations/organizations.routes.js';
@@ -16,12 +17,15 @@ import { contactsRouter } from './modules/contacts/contacts.routes.js';
 import { leadsRouter } from './modules/leads/leads.routes.js';
 import { pipelinesRouter } from './modules/pipelines/pipelines.routes.js';
 import { inboxRouter } from './modules/inbox/inbox.routes.js';
+import { outboxRouter } from './modules/messaging/outbox.routes.js';
+import { outboxEnabled, outboxReady } from './modules/messaging/outbox.service.js';
 import { teamRouter } from './modules/team/team.routes.js';
 import { aiRouter } from './modules/ai/ai.routes.js';
 import { knowledgeRouter } from './modules/knowledge/knowledge.routes.js';
 import { integrationsRouter } from './modules/integrations/integrations.routes.js';
 import { webhooksRouter } from './modules/webhooks/webhooks.routes.js';
 import { meetingsRouter } from './modules/meetings/meetings.routes.js';
+import { publicBookingRouter } from './modules/meetings/public-booking.routes.js';
 import { workflowsRouter } from './modules/workflows/workflows.routes.js';
 import { notificationsRouter } from './modules/notifications/notifications.routes.js';
 import { usageRouter } from './modules/usage/usage.routes.js';
@@ -29,6 +33,9 @@ import { billingRouter } from './modules/billing/billing.routes.js';
 import { reportsRouter } from './modules/reports/reports.routes.js';
 import { apiKeysRouter } from './modules/apikeys/apikeys.routes.js';
 import { adminRouter } from './modules/admin/admin.routes.js';
+import { externalRouter } from './modules/external/external.routes.js';
+import { mcpRouter } from './modules/mcp/mcp.routes.js';
+import { publicExperienceRouter } from './modules/studio/public-experience.routes.js';
 import { eventsRouter } from './lib/realtime.js';
 
 export function createApp() {
@@ -51,7 +58,14 @@ export function createApp() {
     })
   );
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = Buffer.from(buf);
+      },
+    })
+  );
   app.use(cookieParser());
 
   if (env.NODE_ENV !== 'test') {
@@ -62,6 +76,7 @@ export function createApp() {
         max: 60,
         standardHeaders: true,
         legacyHeaders: false,
+        skip: (req) => req.method === 'GET' && (req.path === '/me' || req.path === '/runtime'),
       })
     );
   }
@@ -74,12 +89,17 @@ export function createApp() {
   app.get('/api/v1/health', async (_req, res) => {
     try {
       await prisma.$queryRaw`SELECT 1`;
+      const redis = await getRedisHealth();
+      // Sending needs the OutboundDelivery table; the flag only selects how UNKNOWN is stored.
+      const outbound = { tableReady: await outboxReady(), unknownStatusEnabled: outboxEnabled() };
       res.json({
         success: true,
         data: {
           status: 'healthy',
           service: 'neqtra-api',
           database: 'connected',
+          redis,
+          outbound,
           timestamp: new Date().toISOString(),
         },
       });
@@ -94,6 +114,9 @@ export function createApp() {
     }
   });
 
+  // Public marketing & pricing configuration
+  app.use('/api/v1/public', publicExperienceRouter);
+
   // Versioned API routes
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/organizations', organizationsRouter);
@@ -103,12 +126,14 @@ export function createApp() {
   app.use('/api/v1/leads', leadsRouter);
   app.use('/api/v1/pipelines', pipelinesRouter);
   app.use('/api/v1/conversations', inboxRouter);
+  app.use('/api/v1/outbound-deliveries', outboxRouter);
   app.use('/api/v1/team', teamRouter);
   app.use('/api/v1/ai', aiRouter);
   app.use('/api/v1/knowledge', knowledgeRouter);
   app.use('/api/v1/integrations', integrationsRouter);
   app.use('/api/v1/webhooks', webhooksRouter);
   app.use('/api/v1/meetings', meetingsRouter);
+  app.use('/api/v1/public/booking', publicBookingRouter);
   app.use('/api/v1/workflows', workflowsRouter);
   app.use('/api/v1/notifications', notificationsRouter);
   app.use('/api/v1/usage', usageRouter);
@@ -117,6 +142,8 @@ export function createApp() {
   app.use('/api/v1/api-keys', apiKeysRouter);
   app.use('/api/v1/admin', adminRouter);
   app.use('/api/v1/events', eventsRouter);
+  app.use('/api/external/v1', externalRouter);
+  app.use('/api/mcp', mcpRouter);
 
   // 404 handler
   app.use((_req, res) => {
