@@ -94,15 +94,15 @@ export function HeroIntelligenceDiagram() {
         >
           <defs>
             <radialGradient id="neqtraHubHalo" cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#10B981" stopOpacity="0.16" />
-              <stop offset="55%" stopColor="#059669" stopOpacity="0.06" />
+              <stop offset="0%" stopColor="#39C95A" stopOpacity="0.16" />
+              <stop offset="55%" stopColor="#2EB34D" stopOpacity="0.06" />
               <stop offset="100%" stopColor="#F8F9FB" stopOpacity="0" />
             </radialGradient>
 
             <linearGradient id="neqtraOuterRing" x1="0%" y1="0%" x2="100%" y2="100%">
               <stop offset="0%" stopColor="#FFFFFF" />
               <stop offset="60%" stopColor="#F6FBF9" />
-              <stop offset="100%" stopColor="#ECFDF5" />
+              <stop offset="100%" stopColor="#EFFAF1" />
             </linearGradient>
 
             <linearGradient id="neqtraInnerRing" x1="0%" y1="0%" x2="0%" y2="100%">
@@ -111,11 +111,11 @@ export function HeroIntelligenceDiagram() {
             </linearGradient>
 
             <filter id="neqtraRingShadow" x="-25%" y="-25%" width="150%" height="150%">
-              <feDropShadow dx="0" dy="10" stdDeviation="16" floodColor="#065F46" floodOpacity="0.08" />
+              <feDropShadow dx="0" dy="10" stdDeviation="16" floodColor="#171717" floodOpacity="0.08" />
             </filter>
 
             <filter id="neqtraHubShadow" x="-35%" y="-35%" width="170%" height="170%">
-              <feDropShadow dx="0" dy="6" stdDeviation="12" floodColor="#0F172A" floodOpacity="0.10" />
+              <feDropShadow dx="0" dy="6" stdDeviation="12" floodColor="#171717" floodOpacity="0.10" />
             </filter>
 
             {/* Curved text paths centered cleanly within each ring band */}
@@ -163,15 +163,15 @@ export function HeroIntelligenceDiagram() {
                   y1={startY}
                   x2={endX}
                   y2={endY}
-                  stroke={isHovered ? '#059669' : '#94A3B8'}
+                  stroke={isHovered ? '#2EB34D' : '#94A3B8'}
                   strokeOpacity={isHovered ? 0.95 : 0.6}
                   strokeWidth={isHovered ? 1.75 : 1.2}
                   strokeDasharray="3 3.5"
                 />
                 {isHovered && (
-                  <circle cx={endX} cy={endY} r={7.5} fill="#10B981" fillOpacity="0.2" />
+                  <circle cx={endX} cy={endY} r={7.5} fill="#39C95A" fillOpacity="0.2" />
                 )}
-                <circle cx={endX} cy={endY} r={isHovered ? 4 : 3.2} fill="#10B981" />
+                <circle cx={endX} cy={endY} r={isHovered ? 4 : 3.2} fill="#39C95A" />
               </g>
             );
           })}
@@ -182,7 +182,7 @@ export function HeroIntelligenceDiagram() {
             cy={CY}
             r={OUTER_RING_R}
             fill="url(#neqtraOuterRing)"
-            stroke="#D1FAE5"
+            stroke="#C8EED0"
             strokeWidth="1.25"
             filter="url(#neqtraRingShadow)"
           />
@@ -199,7 +199,7 @@ export function HeroIntelligenceDiagram() {
 
           {/* Curved ring labels — unobstructed */}
           <text
-            fill="#0F172A"
+            fill="#171717"
             fontSize="9.2"
             fontWeight="700"
             letterSpacing="1.6"
@@ -211,7 +211,7 @@ export function HeroIntelligenceDiagram() {
           </text>
 
           <text
-            fill="#047857"
+            fill="#269641"
             fontSize="10"
             fontWeight="700"
             letterSpacing="1.8"
@@ -223,7 +223,7 @@ export function HeroIntelligenceDiagram() {
           </text>
 
           <text
-            fill="#047857"
+            fill="#269641"
             fontSize="10"
             fontWeight="700"
             letterSpacing="1.5"
@@ -276,20 +276,20 @@ export function HeroIntelligenceDiagram() {
               onMouseLeave={() => setHoveredId(null)}
               className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-white px-2 py-2 flex flex-col items-center justify-center text-center border transition-all duration-200 cursor-default ${
                 isHovered
-                  ? 'border-[#10B981] shadow-[0_10px_24px_rgba(16,185,129,0.18)] -translate-y-[54%] z-10'
+                  ? 'border-[#39C95A] shadow-[0_10px_24px_rgba(57,201,90,0.18)] -translate-y-[54%] z-10'
                   : 'border-[#E2E8F0] shadow-[0_6px_18px_rgba(15,23,42,0.06)]'
               }`}
             >
               <div
                 className={`h-7 w-7 rounded-xl flex items-center justify-center mb-1.5 transition-colors ${
                   isHovered
-                    ? 'bg-[#059669] text-white'
-                    : 'bg-[#ECFDF5] text-[#059669]'
+                    ? 'bg-[#2EB34D] text-white'
+                    : 'bg-[#EFFAF1] text-[#2EB34D]'
                 }`}
               >
                 <Icon className="h-4 w-4" strokeWidth={2.1} />
               </div>
-              <span className="text-[10px] leading-[1.2] font-semibold text-[#0F172A] tracking-[-0.01em]">
+              <span className="text-[10px] leading-[1.2] font-semibold text-[#171717] tracking-[-0.01em]">
                 {node.label}
               </span>
             </div>
@@ -307,7 +307,7 @@ export function HeroIntelligenceDiagram() {
               className="h-7 w-auto object-contain animate-neqtra-flip"
             />
           </div>
-          <p className="text-[10px] font-display font-bold uppercase tracking-[0.16em] text-[#047857]">
+          <p className="text-[10px] font-display font-bold uppercase tracking-[0.16em] text-[#269641]">
             Intelligence Layer
           </p>
           <p className="text-xs text-[#64748B] mt-0.5">
@@ -322,10 +322,10 @@ export function HeroIntelligenceDiagram() {
                 key={node.id}
                 className="flex items-center gap-2.5 rounded-xl border border-[#E2E8F0] bg-white px-3 py-2.5 shadow-[0_2px_8px_rgba(15,23,42,0.04)]"
               >
-                <div className="h-7 w-7 shrink-0 rounded-lg flex items-center justify-center bg-[#ECFDF5] text-[#059669]">
+                <div className="h-7 w-7 shrink-0 rounded-lg flex items-center justify-center bg-[#EFFAF1] text-[#2EB34D]">
                   <Icon className="h-3.5 w-3.5" strokeWidth={2.1} />
                 </div>
-                <span className="text-[11px] font-semibold text-[#0F172A] leading-tight">
+                <span className="text-[11px] font-semibold text-[#171717] leading-tight">
                   {node.label}
                 </span>
               </div>

@@ -1,0 +1,34 @@
+; NEQTRA AI — Dialplan (Stage 2 Local WebRTC + Stasis Orchestration)
+
+[general]
+static=yes
+writeprotect=yes
+
+[neqtra-webrtc-outbound]
+; Local WebRTC audio echo test (*43) — verifies mic + speaker + ICE + DTLS-SRTP
+exten => *43,1,NoOp(NEQTRA WebRTC Echo Test)
+ same => n,Answer()
+ same => n,Playback(demo-echotest)
+ same => n,Echo()
+ same => n,Hangup()
+
+; Local browser-to-browser test calls between 1001 and 1002 (600s max duration guard)
+exten => _100[1-2],1,NoOp(NEQTRA Local Browser-to-Browser Call to ${EXTEN})
+ same => n,Dial(PJSIP/${EXTEN},30,S(600))
+ same => n,Hangup()
+
+; All PSTN / external calls MUST route through Stasis(neqtra-dialer) for backend policy,
+; caller-ID verification, DNC, calling-hours, and credit reservation enforcement.
+exten => _+X.,1,NoOp(NEQTRA Policy-Guarded Outbound Call ${EXTEN})
+ same => n,Stasis(neqtra-dialer,${EXTEN})
+ same => n,Hangup()
+
+; Reject arbitrary unverified dial strings
+exten => _X.,1,NoOp(Blocked unverified dial string ${EXTEN})
+ same => n,Playback(ss-noservice)
+ same => n,Hangup()
+
+[neqtra-stasis-entry]
+exten => _X.,1,NoOp(NEQTRA ARI Stasis Handoff)
+ same => n,Stasis(neqtra-dialer,${EXTEN})
+ same => n,Hangup()

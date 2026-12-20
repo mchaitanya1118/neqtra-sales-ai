@@ -60,10 +60,12 @@ export function StudioWorkspaceFrame({
 }) {
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0A0F14] text-white border border-slate-800 rounded-2xl px-5 py-4 shadow-sm"
+      <div
+        data-corbel-hero=""
+        className="flex flex-wrap items-center justify-between gap-3 text-white border border-white/15 rounded-[22px] px-5 py-4 shadow-[0_18px_36px_-22px_rgba(15,35,50,0.45)]"
         style={{
-          backgroundImage:
-            'radial-gradient(ellipse 60% 120% at 100% 0%, rgba(16, 185, 129, 0.16), transparent 65%)',
+          background:
+            'var(--admin-banner-bg, linear-gradient(135deg, #1f4d6a 0%, #16374d 68%, #1d4a44 100%))',
         }}
       >
         <div className="min-w-0">
@@ -71,28 +73,28 @@ export function StudioWorkspaceFrame({
             <h1 className="text-lg font-display font-bold text-white tracking-tight">{title}</h1>
             {scopeBadge}
             {statusText && (
-              <span className="text-[11px] font-mono text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md">
+              <span className="text-[11px] font-mono text-white/90 bg-white/12 border border-white/20 px-2.5 py-0.5 rounded-full">
                 {statusText}
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-400 mt-1">{subtitle}</p>
+          <p className="text-xs text-white/75 mt-1">{subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 max-w-full">
           <Link
             to={releasesPath}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-white/15 bg-white/[0.06] text-xs font-medium text-slate-200 hover:text-white hover:bg-white/[0.12] transition-colors"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-white/20 bg-white/10 text-xs font-medium text-white hover:bg-white/20 transition-colors"
           >
             <History className="h-3.5 w-3.5" /> History &amp; Rollback
           </Link>
           {onValidate && (
-            <Button size="sm" variant="secondary" loading={validating} onClick={onValidate}>
+            <Button size="sm" variant="secondary" loading={validating} onClick={onValidate} className="rounded-full">
               <ShieldCheck className="h-3.5 w-3.5" /> Validate
             </Button>
           )}
           {onSaveDraft && (
-            <Button size="sm" variant="secondary" loading={saving} onClick={onSaveDraft}>
+            <Button size="sm" variant="secondary" loading={saving} onClick={onSaveDraft} className="rounded-full">
               <Save className="h-3.5 w-3.5" /> Save Draft
             </Button>
           )}
@@ -101,7 +103,7 @@ export function StudioWorkspaceFrame({
               size="sm"
               loading={publishing}
               onClick={onPublish}
-              className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold border-0"
+              className="bg-white hover:bg-white/90 text-[#14202a] font-semibold border-0 rounded-full px-4"
             >
               <Rocket className="h-3.5 w-3.5" /> Publish Live
             </Button>
@@ -203,8 +205,10 @@ export function ViewportPreviewFrame({
                 type="button"
                 title={btn.label}
                 onClick={() => onViewportChange(btn.id)}
-                className={`p-1.5 rounded-md text-xs ${
-                  viewport === btn.id ? 'bg-[#111827] text-white' : 'text-[#6B7280] hover:bg-[#EAEAEA]'
+                className={`p-1.5 rounded-full text-xs transition-colors ${
+                  viewport === btn.id
+                    ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)]'
+                    : 'text-[var(--cb-muted,#4c5a65)] hover:bg-[var(--cb-well,rgba(20,32,42,0.06))]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />

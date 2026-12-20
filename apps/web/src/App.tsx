@@ -37,6 +37,7 @@ const AppShell = lazyNamed(() => import('./layouts/AppShell'), 'AppShell');
 const OverviewPage = lazyNamed(() => import('./pages/app/OverviewPage'), 'OverviewPage');
 const OpenLinkPage = lazyNamed(() => import('./pages/app/OpenLinkPage'), 'OpenLinkPage');
 const PhoneAppPage = lazyNamed(() => import('./pages/app/PhoneAppPage'), 'PhoneAppPage');
+const SmartDialerPage = lazyNamed(() => import('./pages/app/SmartDialerPage'), 'SmartDialerPage');
 const OAuthCallbackPage = lazyNamed(() => import('./pages/app/OAuthCallbackPage'), 'OAuthCallbackPage');
 const SettingsPage = lazyNamed(() => import('./pages/app/SettingsPage'), 'SettingsPage');
 const InboxPage = lazyNamed(() => import('./pages/app/InboxPage'), 'InboxPage');
@@ -210,6 +211,7 @@ export function App() {
           <Route path="setup" element={<SetupWizardPage />} />
           <Route path="settings" element={<SettingsPage />} />
           <Route path="phone" element={<PhoneAppPage />} />
+          <Route path="smart-dialer" element={<SmartDialerPage />} />
           <Route path="open" element={<OpenLinkPage />} />
           <Route path="inbox" element={<InboxPage />} />
           <Route path="contacts" element={<ContactsPage />} />

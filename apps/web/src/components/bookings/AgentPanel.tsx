@@ -19,11 +19,11 @@ const MODES: Array<[BookingSettings['agentBooking'], string, string]> = [
 export function AgentPanel({ settings }: { settings: BookingSettings }) {
   const save = useSaveBookings(saveSettings);
   return (
-    <Card className="p-5 space-y-5">
+    <Card className="rounded-[22px] p-5 space-y-5">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold text-[#111827]">Offer my free times in replies</h2>
-          <p className="text-xs text-[#6B7280] mt-0.5">
+          <h2 className="text-sm font-semibold text-[var(--cb-text,#14202a)]">Offer my free times in replies</h2>
+          <p className="text-xs text-[var(--cb-muted,#4c5a65)] mt-0.5">
             {settings.enabled
               ? 'Agents only suggest times that are really free.'
               : 'Works once “Let customers book” is on.'}
@@ -37,11 +37,11 @@ export function AgentPanel({ settings }: { settings: BookingSettings }) {
         />
       </div>
       <fieldset className="space-y-3" disabled={!settings.offerInReplies || save.isPending}>
-        <legend className="text-sm font-semibold text-[#111827] mb-2">
+        <legend className="text-sm font-semibold text-[var(--cb-text,#14202a)] mb-2">
           When a customer picks a time
         </legend>
         {MODES.map(([mode, label, text]) => (
-          <label key={mode} className="flex items-start gap-2 text-sm text-[#111827]">
+          <label key={mode} className="flex items-start gap-2 text-sm text-[var(--cb-text,#14202a)]">
             <input
               type="radio"
               name="agent-booking"
@@ -51,7 +51,7 @@ export function AgentPanel({ settings }: { settings: BookingSettings }) {
             />
             <span>
               {label}
-              <span className="block text-xs text-[#6B7280]">{text}</span>
+              <span className="block text-xs text-[var(--cb-muted,#4c5a65)]">{text}</span>
             </span>
           </label>
         ))}

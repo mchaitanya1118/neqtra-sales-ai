@@ -2554,3 +2554,599 @@ model OutboundDelivery {
   @@index([state, updatedAt])
   @@index([organizationId, state])
 }
+
+// ============================================================================
+// SMART DIALER & AI VOICE CALLING ENGINE (Stage 3+ Additive Schema)
+// ============================================================================
+
+enum CallDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum CallMode {
+  MANUAL
+  CLICK_TO_CALL
+  POWER_DIALER
+  AI_VOICE
+}
+
+enum CallLifecycleStatus {
+  QUEUED
+  VALIDATING
+  RESERVED
+  INITIATING
+  RINGING
+  ANSWERED
+  IN_PROGRESS
+  ON_HOLD
+  TRANSFERRING
+  COMPLETED
+  BUSY
+  NO_ANSWER
+  REJECTED
+  CANCELLED
+  FAILED
+  OPTED_OUT
+}
+
+enum CallDispositionType {
+  INTERESTED
+  NOT_INTERESTED
+  QUALIFIED
+  MEETING_BOOKED
+  CALLBACK_REQUESTED
+  NO_ANSWER
+  BUSY
+  WRONG_NUMBER
+  VOICEMAIL
+  DO_NOT_CALL
+  EXISTING_CUSTOMER
+  FOLLOW_UP_REQUIRED
+}
+
+enum DialerSessionStatus {
+  IDLE
+  ACTIVE
+  PAUSED
+  STOPPED
+  COMPLETED
+}
+
+enum DialerQueueItemStatus {
+  QUEUED
+  RESERVED
+  DIALING
+  COMPLETED
+  FAILED
+  SKIPPED
+  REMOVED
+}
+
+enum ConsentStatus {
+  UNKNOWN
+  GRANTED
+  REVOKED
+}
+
+enum PhoneNumberStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  DISABLED
+}
+
+model TelephonyProvider {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String?  @db.Uuid
+  name           String
+  providerType   String   // BYO_SIP_TRUNK | ASTERISK_MANAGED | DOGRAH_VOICE
+  status         String   @default("ACTIVE") // ACTIVE | DISABLED | ERROR
+  configJson     Json?
+  secretEnc      String?
+  lastCheckedAt  DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  sipTrunks    SipTrunk[]
+  phoneNumbers PhoneNumber[]
+
+  @@index([organizationId, status])
+}
+
+model SipTrunk {
+  id                  String   @id @default(uuid()) @db.Uuid
+  organizationId      String?  @db.Uuid
+  telephonyProviderId String   @db.Uuid
+  name                String
+  sipHost             String
+  sipPort             Int      @default(5060)
+  transport           String   @default("UDP") // UDP | TCP | TLS
+  username            String?
+  passwordEnc         String?
+  allowedCountries    String[] @default(["US", "CA", "IN", "GB"])
+  maxConcurrentCalls  Int      @default(10)
+  enabled             Boolean  @default(true)
+  verifiedAt          DateTime?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  provider     TelephonyProvider @relation(fields: [telephonyProviderId], references: [id], onDelete: Cascade)
+  phoneNumbers PhoneNumber[]
+
+  @@index([organizationId, enabled])
+}
+
+model SipEndpoint {
+  id               String   @id @default(uuid()) @db.Uuid
+  organizationId   String   @db.Uuid
+  workspaceId      String   @db.Uuid
+  userId           String   @db.Uuid
+  sipUsername      String   @unique
+  sipPasswordEnc   String
+  sipDomain        String   @default("neqtra.local")
+  status           String   @default("ACTIVE") // ACTIVE | DISABLED
+  lastRegisteredAt DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([organizationId, workspaceId, userId])
+  @@index([organizationId, workspaceId])
+}
+
+model PhoneNumber {
+  id                  String            @id @default(uuid()) @db.Uuid
+  organizationId      String            @db.Uuid
+  workspaceId         String?           @db.Uuid
+  telephonyProviderId String?           @db.Uuid
+  sipTrunkId          String?           @db.Uuid
+  e164Number          String
+  friendlyName        String
+  countryCode         String            @default("US")
+  inboundEnabled      Boolean           @default(true)
+  outboundEnabled     Boolean           @default(true)
+  verifiedCallerId    Boolean           @default(false)
+  status              PhoneNumberStatus @default(ACTIVE)
+  routingRulesJson    Json?
+  monthlyRentalCents  Int               @default(0)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  provider    TelephonyProvider?      @relation(fields: [telephonyProviderId], references: [id], onDelete: SetNull)
+  sipTrunk    SipTrunk?               @relation(fields: [sipTrunkId], references: [id], onDelete: SetNull)
+  assignments PhoneNumberAssignment[]
+
+  @@unique([organizationId, e164Number])
+  @@index([organizationId, workspaceId, status])
+}
+
+model PhoneNumberAssignment {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String   @db.Uuid
+  phoneNumberId  String   @db.Uuid
+  assignedUserId String?  @db.Uuid
+  voiceAgentId   String?  @db.Uuid
+  isDefaultOut   Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  phoneNumber PhoneNumber @relation(fields: [phoneNumberId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, phoneNumberId])
+  @@index([organizationId, workspaceId])
+}
+
+model DialerList {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String   @db.Uuid
+  name           String
+  description    String?
+  source         String   @default("MANUAL") // MANUAL | CSV | CRM | SEQUENCE | HUBSPOT | GOHIGHLEVEL | API
+  createdById    String?  @db.Uuid
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  leads DialerLead[]
+
+  @@index([organizationId, workspaceId])
+}
+
+model DialerLead {
+  id                String        @id @default(uuid()) @db.Uuid
+  organizationId    String        @db.Uuid
+  workspaceId       String        @db.Uuid
+  listId            String?       @db.Uuid
+  contactId         String?       @db.Uuid
+  leadId            String?       @db.Uuid
+  sequenceId        String?       @db.Uuid
+  firstName         String
+  lastName          String        @default("")
+  phoneE164         String
+  email             String?
+  company           String?
+  country           String?
+  timezone          String        @default("UTC")
+  assignedSdrUserId String?       @db.Uuid
+  consentStatus     ConsentStatus @default(UNKNOWN)
+  source            String        @default("MANUAL")
+  lastCallStatus    CallLifecycleStatus?
+  lastContactedAt   DateTime?
+  nextCallbackAt    DateTime?
+  queueStatus       DialerQueueItemStatus @default(QUEUED)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  list       DialerList?       @relation(fields: [listId], references: [id], onDelete: SetNull)
+  queueItems DialerQueueItem[]
+  callbacks  CallbackTask[]
+
+  @@unique([workspaceId, phoneE164])
+  @@index([organizationId, workspaceId, queueStatus])
+  @@index([organizationId, workspaceId, assignedSdrUserId])
+  @@index([organizationId, workspaceId, sequenceId])
+}
+
+model DialerSession {
+  id                String              @id @default(uuid()) @db.Uuid
+  organizationId    String              @db.Uuid
+  workspaceId       String              @db.Uuid
+  userId            String              @db.Uuid
+  listId            String?             @db.Uuid
+  mode              CallMode            @default(POWER_DIALER)
+  callerIdNumberId  String?             @db.Uuid
+  voiceAgentId      String?             @db.Uuid
+  status            DialerSessionStatus @default(ACTIVE)
+  callsAttempted    Int                 @default(0)
+  callsConnected    Int                 @default(0)
+  startedAt         DateTime            @default(now())
+  pausedAt          DateTime?
+  endedAt           DateTime?
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  queueItems DialerQueueItem[]
+  calls      CallSession[]
+
+  @@index([organizationId, workspaceId, status])
+  @@index([userId, status])
+}
+
+model DialerQueueItem {
+  id              String                @id @default(uuid()) @db.Uuid
+  organizationId  String                @db.Uuid
+  workspaceId     String                @db.Uuid
+  dialerSessionId String?               @db.Uuid
+  dialerLeadId    String                @db.Uuid
+  position        Int                   @default(0)
+  status          DialerQueueItemStatus @default(QUEUED)
+  reservedById    String?               @db.Uuid
+  reservedAt      DateTime?
+  attemptsCount   Int                   @default(0)
+  lastAttemptAt   DateTime?
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  session    DialerSession? @relation(fields: [dialerSessionId], references: [id], onDelete: SetNull)
+  dialerLead DialerLead     @relation(fields: [dialerLeadId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId, status, position])
+}
+
+model CallSession {
+  id                  String              @id @default(uuid()) @db.Uuid
+  organizationId      String              @db.Uuid
+  workspaceId         String              @db.Uuid
+  dialerSessionId     String?             @db.Uuid
+  dialerLeadId        String?             @db.Uuid
+  contactId           String?             @db.Uuid
+  leadId              String?             @db.Uuid
+  conversationId      String?             @db.Uuid
+  userId              String?             @db.Uuid
+  voiceAgentId        String?             @db.Uuid
+  direction           CallDirection       @default(OUTBOUND)
+  mode                CallMode            @default(MANUAL)
+  fromNumber          String
+  toNumber            String
+  providerName        String              @default("ASTERISK_ARI")
+  providerCallId      String?             @unique
+  idempotencyKey      String?             @unique
+  status              CallLifecycleStatus @default(QUEUED)
+  disposition         CallDispositionType?
+  dispositionNotes    String?
+  startedAt           DateTime            @default(now())
+  answeredAt          DateTime?
+  endedAt             DateTime?
+  durationSec         Int                 @default(0)
+  billableSec         Int                 @default(0)
+  estimatedCostMicros Int                 @default(0)
+  finalCostMicros     Int                 @default(0)
+  failureReason       String?
+  metadataJson        Json?
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+
+  dialerSession DialerSession?    @relation(fields: [dialerSessionId], references: [id], onDelete: SetNull)
+  events        CallEvent[]
+  attempts      CallAttempt[]
+  dispositions  CallDisposition[]
+  recordings    CallRecording[]
+  transcript    CallTranscript?
+  summary       CallSummary?
+
+  @@index([organizationId, workspaceId, createdAt])
+  @@index([organizationId, workspaceId, status])
+  @@index([organizationId, toNumber])
+}
+
+model CallEvent {
+  id              String              @id @default(uuid()) @db.Uuid
+  organizationId  String              @db.Uuid
+  callSessionId   String              @db.Uuid
+  eventType       String
+  fromStatus      CallLifecycleStatus?
+  toStatus        CallLifecycleStatus?
+  providerEventId String?
+  payloadJson     Json?
+  occurredAt      DateTime            @default(now())
+
+  callSession CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+
+  @@unique([callSessionId, providerEventId])
+  @@index([callSessionId, occurredAt])
+}
+
+model CallAttempt {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  callSessionId  String   @db.Uuid
+  attemptNumber  Int      @default(1)
+  providerName   String
+  sipStatusCode  Int?
+  hangupCause    String?
+  startedAt      DateTime @default(now())
+  endedAt        DateTime?
+
+  callSession CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+
+  @@index([callSessionId])
+}
+
+model CallDisposition {
+  id             String              @id @default(uuid()) @db.Uuid
+  organizationId String              @db.Uuid
+  workspaceId    String              @db.Uuid
+  callSessionId  String              @db.Uuid
+  disposition    CallDispositionType
+  notes          String?
+  aiSuggested    Boolean             @default(false)
+  validatedById  String?             @db.Uuid
+  createdAt      DateTime            @default(now())
+
+  callSession CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId, disposition])
+}
+
+model CallRecording {
+  id              String   @id @default(uuid()) @db.Uuid
+  organizationId  String   @db.Uuid
+  workspaceId     String   @db.Uuid
+  callSessionId   String   @db.Uuid
+  storageBucket   String
+  storageKey      String   @unique
+  mimeType        String   @default("audio/wav")
+  sizeBytes       Int      @default(0)
+  durationSec     Int      @default(0)
+  consentVerified Boolean  @default(false)
+  retentionUntil  DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime @default(now())
+
+  callSession CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId, createdAt])
+}
+
+model CallTranscript {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String   @db.Uuid
+  callSessionId  String   @unique @db.Uuid
+  provider       String   @default("faster-whisper")
+  language       String   @default("en")
+  fullText       String
+  segmentsJson   Json?
+  latencyMs      Int?
+  createdAt      DateTime @default(now())
+
+  callSession CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId])
+}
+
+model CallSummary {
+  id                 String   @id @default(uuid()) @db.Uuid
+  organizationId     String   @db.Uuid
+  workspaceId        String   @db.Uuid
+  callSessionId      String   @unique @db.Uuid
+  summaryText        String
+  detectedIntent     String?
+  leadInterest       String?
+  qualificationJson  Json?
+  objectionsJson     Json?
+  recommendedAction  String?
+  optOutDetected     Boolean  @default(false)
+  meetingRequested   Boolean  @default(false)
+  callbackRequested  Boolean  @default(false)
+  confidenceScore    Float?
+  createdAt          DateTime @default(now())
+
+  callSession CallSession @relation(fields: [callSessionId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId])
+}
+
+model VoiceAgent {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @db.Uuid
+  workspaceId       String   @db.Uuid
+  aiAgentId         String?  @db.Uuid
+  name              String
+  dograhWorkflowId  Int?
+  language          String   @default("en-US")
+  voiceProvider     String   @default("piper")
+  voiceId           String   @default("en_US-lessac-medium")
+  sttProvider       String   @default("faster-whisper")
+  llmProvider       String   @default("neqtra-gateway")
+  systemScript      String   @default("")
+  enabled           Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  versions   VoiceAgentVersion[]
+  executions VoiceAgentExecution[]
+
+  @@index([organizationId, workspaceId, enabled])
+}
+
+model VoiceAgentVersion {
+  id           String   @id @default(uuid()) @db.Uuid
+  voiceAgentId String   @db.Uuid
+  version      Int      @default(1)
+  configJson   Json
+  publishedAt  DateTime?
+  createdAt    DateTime @default(now())
+
+  voiceAgent VoiceAgent @relation(fields: [voiceAgentId], references: [id], onDelete: Cascade)
+
+  @@unique([voiceAgentId, version])
+}
+
+model VoiceAgentExecution {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String   @db.Uuid
+  voiceAgentId   String   @db.Uuid
+  callSessionId  String?  @db.Uuid
+  dograhRunId    Int?
+  status         String   @default("PENDING")
+  avgLatencyMs   Int?
+  outcome        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  voiceAgent VoiceAgent @relation(fields: [voiceAgentId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId, createdAt])
+}
+
+model CallbackTask {
+  id                String   @id @default(uuid()) @db.Uuid
+  organizationId    String   @db.Uuid
+  workspaceId       String   @db.Uuid
+  dialerLeadId      String   @db.Uuid
+  assignedUserId    String?  @db.Uuid
+  scheduledFor      DateTime
+  notes             String?
+  status            String   @default("PENDING") // PENDING | COMPLETED | CANCELLED
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  dialerLead DialerLead @relation(fields: [dialerLeadId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, workspaceId, status, scheduledFor])
+}
+
+model CallingPolicy {
+  id                      String   @id @default(uuid()) @db.Uuid
+  organizationId          String   @db.Uuid
+  workspaceId             String   @unique @db.Uuid
+  callingStartHour        Int      @default(9)
+  callingEndHour          Int      @default(18)
+  allowedCountries        String[] @default(["US", "CA", "GB", "IN"])
+  maxConcurrentCalls      Int      @default(3)
+  maxCallDurationSec      Int      @default(1800)
+  dailyCallLimit          Int      @default(500)
+  dailySpendLimitCents    Int      @default(10000)
+  recordingEnabled        Boolean  @default(false)
+  recordingConsentNotice  Boolean  @default(true)
+  recordingRetentionDays  Int      @default(90)
+  aiVoiceCallingEnabled   Boolean  @default(false)
+  outboundCallingDisabled Boolean  @default(false)
+  defaultCallerIdNumberId String?  @db.Uuid
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  @@index([organizationId])
+}
+
+model ContactConsent {
+  id             String        @id @default(uuid()) @db.Uuid
+  organizationId String        @db.Uuid
+  workspaceId    String        @db.Uuid
+  phoneE164      String
+  status         ConsentStatus @default(UNKNOWN)
+  source         String?
+  recordedById   String?       @db.Uuid
+  recordedAt     DateTime      @default(now())
+
+  @@unique([workspaceId, phoneE164])
+  @@index([organizationId, workspaceId, status])
+}
+
+model DoNotCallEntry {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String?  @db.Uuid
+  phoneE164      String
+  reason         String   @default("DO_NOT_CALL")
+  source         String   @default("MANUAL") // MANUAL | DISPOSITION | AI_OPTOUT | IMPORT
+  addedById      String?  @db.Uuid
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, phoneE164])
+  @@index([organizationId, phoneE164])
+}
+
+model TelephonyRateCard {
+  id                       String   @id @default(uuid()) @db.Uuid
+  organizationId           String?  @db.Uuid
+  countryCode              String
+  direction                CallDirection @default(OUTBOUND)
+  billingIncrementSec      Int      @default(60)
+  telephonyPerMinMicros    Int      @default(15000)  // $0.015/min
+  aiVoicePerMinMicros      Int      @default(60000)  // $0.060/min
+  transcriptionPerMinMicros Int     @default(6000)   // $0.006/min
+  providerCostPerMinMicros Int      @default(8000)   // $0.008/min
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  @@unique([organizationId, countryCode, direction])
+}
+
+model TelephonyUsageEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  organizationId String   @db.Uuid
+  workspaceId    String   @db.Uuid
+  callSessionId  String   @db.Uuid
+  usageType      String   // TELEPHONY_MINUTE | AI_VOICE_MINUTE | TRANSCRIPTION_MINUTE | NUMBER_RENTAL
+  quantitySec    Int      @default(0)
+  amountMicros   Int      @default(0)
+  idempotencyKey String   @unique
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, workspaceId, createdAt])
+}
+
+model TelephonyCostRecord {
+  id                  String   @id @default(uuid()) @db.Uuid
+  organizationId      String   @db.Uuid
+  workspaceId         String   @db.Uuid
+  callSessionId       String   @unique @db.Uuid
+  providerCostMicros  Int      @default(0)
+  customerChargeMicros Int     @default(0)
+  marginMicros        Int      @default(0)
+  reconciledAt        DateTime @default(now())
+
+  @@index([organizationId, reconciledAt])
+}

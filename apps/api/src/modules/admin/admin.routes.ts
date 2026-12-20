@@ -35,6 +35,7 @@ import { getWorkerTelemetry } from '../../workers/scheduler.js';
 import { adminOperationsRouter } from './admin-operations.routes.js';
 import { adminGovernanceRouter } from './admin-governance.routes.js';
 import { adminStudioRouter } from './admin-studio.routes.js';
+import { adminTelephonyRouter } from './admin-telephony.routes.js';
 import { applyLedgeredCreditChange } from '../../lib/credit-ledger.js';
 import { adminCan, subscriptionBillingOmit } from './admin-access.js';
 
@@ -2161,3 +2162,4 @@ adminRouter.get('/audit-logs', requireAdminPermission('admin:security:read'), as
 adminRouter.use(adminOperationsRouter);
 adminRouter.use(adminGovernanceRouter);
 adminRouter.use(adminStudioRouter);
+adminRouter.use('/telephony', adminTelephonyRouter);

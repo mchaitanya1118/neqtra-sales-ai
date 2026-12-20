@@ -24,7 +24,9 @@ export type RealtimeEventType =
   | 'meeting.updated'
   | 'notification.updated'
   | 'sequence.delivery_failed'
-  | 'workflow.updated';
+  | 'workflow.updated'
+  | 'dialer.call.updated'
+  | 'dialer.queue.updated';
 
 export interface TenantRealtimeEvent {
   id: string;

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ToggleSwitchGlass } from '../ui/toggle-switch-glass';
 import { api } from '../../lib/api';
 import type { BookingSettings, DayHours, WorkingHours } from '../../lib/bookings';
 import { useToastStore } from '../../store/toast';
@@ -79,23 +80,13 @@ export function Switch({
   onChange: (checked: boolean) => void;
 }) {
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
+    <ToggleSwitchGlass
+      isActive={checked}
+      onChange={onChange}
       disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50 ${
-        checked ? 'bg-[#059669]' : 'bg-[#D1D5DB]'
-      }`}
-    >
-      <span
-        className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all ${
-          checked ? 'left-[18px]' : 'left-0.5'
-        }`}
-      />
-    </button>
+      ariaLabel={label}
+      size="sm"
+    />
   );
 }
 

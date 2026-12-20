@@ -8,6 +8,11 @@ import { useToastStore } from '../../store/toast';
 import { Button } from '../../components/ui/Button';
 import { Input } from '../../components/ui/Input';
 import { Badge, Card, Skeleton } from '../../components/ui/Primitives';
+import {
+  CorbelCount,
+  CorbelDonut,
+} from '../../components/charts/CorbelCharts';
+import { useCorbelPalette } from '../../styles/corbel-shell-theme';
 
 type Tab = 'sales' | 'leads' | 'revenue' | 'ai' | 'automation' | 'team' | 'reports';
 
@@ -17,6 +22,7 @@ export function AnalyticsPage() {
   const pushToast = useToastStore((s) => s.push);
 
   const [tab, setTab] = useState<Tab>('sales');
+  const [palette] = useCorbelPalette();
   const [reportName, setReportName] = useState('');
   const [reportType, setReportType] = useState<'leads' | 'ai_usage'>('leads');
 
@@ -118,18 +124,20 @@ export function AnalyticsPage() {
   };
 
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-display font-bold text-[#111827]">
-          Analytics & Revenue Intelligence
-        </h1>
-        <p className="text-xs text-[#6B7280] mt-0.5">
-          Real-time sales funnel, revenue separation, AI performance, automation metrics, and
-          exportable reports.
-        </p>
+    <div data-palette={palette} className="cb-scope space-y-5 pb-4">
+      <div data-corbel-hero="" className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-display font-bold text-[var(--cb-text)] tracking-[-0.025em]">
+            Analytics & Revenue Intelligence
+          </h1>
+          <p className="text-xs text-[var(--cb-muted)] mt-0.5">
+            Real-time sales funnel, revenue separation, AI performance, automation metrics, and
+            exportable reports.
+          </p>
+        </div>
       </div>
 
-      <div className="flex items-center gap-1.5 border-b border-[#E5E7EB] overflow-x-auto pb-2">
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
         {[
           { id: 'sales', label: 'Sales Funnel', icon: BarChart3 },
           { id: 'leads', label: 'Lead Intelligence', icon: Users },
@@ -140,14 +148,15 @@ export function AnalyticsPage() {
           { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet },
         ].map((t) => {
           const Icon = t.icon;
+          const active = tab === t.id;
           return (
             <button
               key={t.id}
               onClick={() => setTab(t.id as Tab)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                tab === t.id
-                  ? 'bg-[#111827] text-white'
-                  : 'text-[#4B5563] hover:bg-[#F1F3F6] hover:text-[#111827]'
+              className={`flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-[var(--cb-pill)] text-[var(--cb-on-pill)] shadow-sm'
+                  : 'bg-white/75 text-[var(--cb-muted)] border border-[var(--cb-line)] hover:bg-white hover:text-[var(--cb-text)]'
               }`}
             >
               <Icon className="h-3.5 w-3.5" /> {t.label}
@@ -160,24 +169,30 @@ export function AnalyticsPage() {
       {tab === 'sales' && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Card className="p-4">
-              <p className="text-xs text-[#6B7280]">Actual Closed-Won Deal Value</p>
-              <p className="text-2xl font-display font-bold mt-1 tabular-nums text-[#059669]">
-                ${((salesQuery.data?.actualWonRevenueCents ?? 0) / 100).toLocaleString()}
+            <div className="cb-tile cb-mint p-5">
+              <p className="text-xs font-semibold opacity-80">Actual Closed-Won Deal Value</p>
+              <p className="text-[30px] font-bold mt-1.5 tabular-nums tracking-[-0.03em]">
+                <CorbelCount
+                  value={(salesQuery.data?.actualWonRevenueCents ?? 0) / 100}
+                  format={(n) => `$${Math.round(n).toLocaleString()}`}
+                />
               </p>
-            </Card>
-            <Card className="p-4">
-              <p className="text-xs text-[#6B7280]">Estimated Weighted Pipeline Forecast</p>
-              <p className="text-2xl font-display font-bold mt-1 tabular-nums">
-                ${((salesQuery.data?.estimatedWeightedPipelineCents ?? 0) / 100).toLocaleString()}
+            </div>
+            <div className="cb-tile cb-sky p-5">
+              <p className="text-xs font-semibold opacity-80">Estimated Weighted Pipeline Forecast</p>
+              <p className="text-[30px] font-bold mt-1.5 tabular-nums tracking-[-0.03em]">
+                <CorbelCount
+                  value={(salesQuery.data?.estimatedWeightedPipelineCents ?? 0) / 100}
+                  format={(n) => `$${Math.round(n).toLocaleString()}`}
+                />
               </p>
-              <p className="text-[11px] text-[#6B7280] mt-1">
+              <p className="text-[11px] opacity-75 mt-1">
                 {salesQuery.data?.forecastDisclaimer}
               </p>
-            </Card>
+            </div>
           </div>
-          <Card className="p-5">
-            <h2 className="text-sm font-semibold text-[#111827] mb-4">
+          <div className="cb-pane p-5">
+            <h2 className="text-[15px] font-semibold text-[var(--cb-text)] mb-4">
               {salesQuery.data?.pipelineName ?? 'Sales Funnel'}
             </h2>
             {salesQuery.isLoading ? (
@@ -186,77 +201,102 @@ export function AnalyticsPage() {
               <div className="h-64">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={salesQuery.data?.funnel ?? []}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#E5E7EB" vertical={false} />
-                    <XAxis dataKey="stageName" tick={{ fontSize: 11, fill: '#6B7280' }} />
-                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#6B7280' }} />
-                    <Tooltip />
-                    <Bar dataKey="leadCount" name="Leads" fill="#111827" radius={[4, 4, 0, 0]} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(20,32,42,0.1)" vertical={false} />
+                    <XAxis dataKey="stageName" tick={{ fontSize: 11, fill: '#4c5a65' }} axisLine={false} tickLine={false} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#4c5a65' }} axisLine={false} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#14202a',
+                        border: 'none',
+                        borderRadius: '12px',
+                        color: '#f3f7f8',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Bar dataKey="leadCount" name="Leads" fill="var(--cb-primary)" radius={[10, 10, 4, 4]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             )}
-          </Card>
+          </div>
         </div>
       )}
 
       {/* LEAD INTELLIGENCE */}
       {tab === 'leads' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <Card className="p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[#111827]">Leads by Attribution Source</h2>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="cb-pane p-5 space-y-3">
+            <h2 className="text-[15px] font-semibold text-[var(--cb-text)]">Leads by Attribution Source</h2>
             {leadsQuery.data?.bySource.map((s) => (
-              <div key={s.source} className="flex items-center justify-between text-xs py-1.5 border-b border-[#F3F4F6]">
-                <span className="font-medium text-[#111827]">{s.source}</span>
+              <div key={s.source} className="flex items-center justify-between text-xs py-1.5 border-b border-[var(--cb-line)] last:border-b-0">
+                <span className="font-medium text-[var(--cb-text)]">{s.source}</span>
                 <Badge variant="neutral">{s.count}</Badge>
               </div>
             ))}
-          </Card>
-          <Card className="p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-[#111827]">Lead Score Distribution</h2>
-            {leadsQuery.data &&
-              Object.entries(leadsQuery.data.scoreDistribution).map(([band, count]) => (
-                <div key={band} className="flex items-center justify-between text-xs py-1.5 border-b border-[#F3F4F6]">
-                  <span className="capitalize font-medium text-[#111827]">{band}</span>
-                  <Badge variant="brand">{count}</Badge>
-                </div>
-              ))}
-          </Card>
+          </div>
+          <div className="cb-pane p-5 space-y-3">
+            <h2 className="text-[15px] font-semibold text-[var(--cb-text)]">Lead Score Distribution</h2>
+            {leadsQuery.data && (
+              <CorbelDonut
+                emptyLabel="No scored leads yet"
+                parts={[
+                  { label: 'Very hot', value: leadsQuery.data.scoreDistribution.veryHot, colorVar: 'var(--cb-c3)' },
+                  { label: 'Hot', value: leadsQuery.data.scoreDistribution.hot, colorVar: 'var(--cb-c4)' },
+                  { label: 'Warm', value: leadsQuery.data.scoreDistribution.warm, colorVar: 'var(--cb-c2)' },
+                  { label: 'Low', value: leadsQuery.data.scoreDistribution.low, colorVar: 'var(--cb-c5)' },
+                  { label: 'Cold', value: leadsQuery.data.scoreDistribution.cold, colorVar: 'var(--cb-c1)' },
+                ]}
+              />
+            )}
+          </div>
         </div>
       )}
 
       {/* REVENUE INTELLIGENCE */}
       {tab === 'revenue' && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card className="p-4">
-            <p className="text-xs text-[#6B7280]">CRM Closed-Won Value</p>
-            <p className="text-2xl font-display font-bold mt-1 tabular-nums">
-              ${((revenueQuery.data?.crmClosedWonValueCents ?? 0) / 100).toLocaleString()}
+          <div className="cb-tile cb-mint p-5">
+            <p className="text-xs font-semibold opacity-80">CRM Closed-Won Value</p>
+            <p className="text-[28px] font-bold mt-1.5 tabular-nums tracking-[-0.03em]">
+              <CorbelCount
+                value={(revenueQuery.data?.crmClosedWonValueCents ?? 0) / 100}
+                format={(n) => `$${Math.round(n).toLocaleString()}`}
+              />
             </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">
+            <p className="text-[11px] opacity-75 mt-1">
               {revenueQuery.data?.crmDealsWonCount ?? 0} deals won
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-[#6B7280]">Active Subscription MRR</p>
-            <p className="text-2xl font-display font-bold mt-1 tabular-nums text-[#059669]">
-              ${((revenueQuery.data?.subscriptionMrrCents ?? 0) / 100).toLocaleString()}
+          </div>
+          <div className="cb-tile cb-sky p-5">
+            <p className="text-xs font-semibold opacity-80">Active Subscription MRR</p>
+            <p className="text-[28px] font-bold mt-1.5 tabular-nums tracking-[-0.03em]">
+              <CorbelCount
+                value={(revenueQuery.data?.subscriptionMrrCents ?? 0) / 100}
+                format={(n) => `$${Math.round(n).toLocaleString()}`}
+              />
             </p>
-            <p className="text-[11px] text-[#6B7280] mt-1">
+            <p className="text-[11px] opacity-75 mt-1">
               ARR: ${((revenueQuery.data?.subscriptionArrCents ?? 0) / 100).toLocaleString()}
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-[#6B7280]">Verified Cash Collected</p>
-            <p className="text-2xl font-display font-bold mt-1 tabular-nums">
-              ${((revenueQuery.data?.cashCollectedCents ?? 0) / 100).toLocaleString()}
+          </div>
+          <div className="cb-tile cb-lemon p-5">
+            <p className="text-xs font-semibold opacity-80">Verified Cash Collected</p>
+            <p className="text-[28px] font-bold mt-1.5 tabular-nums tracking-[-0.03em]">
+              <CorbelCount
+                value={(revenueQuery.data?.cashCollectedCents ?? 0) / 100}
+                format={(n) => `$${Math.round(n).toLocaleString()}`}
+              />
             </p>
-          </Card>
-          <Card className="p-4">
-            <p className="text-xs text-[#6B7280]">Outstanding Invoices</p>
-            <p className="text-2xl font-display font-bold mt-1 tabular-nums text-[#D97706]">
-              ${((revenueQuery.data?.outstandingInvoicesCents ?? 0) / 100).toLocaleString()}
+          </div>
+          <div className="cb-tile cb-coral p-5">
+            <p className="text-xs font-semibold opacity-80">Outstanding Invoices</p>
+            <p className="text-[28px] font-bold mt-1.5 tabular-nums tracking-[-0.03em]">
+              <CorbelCount
+                value={(revenueQuery.data?.outstandingInvoicesCents ?? 0) / 100}
+                format={(n) => `$${Math.round(n).toLocaleString()}`}
+              />
             </p>
-          </Card>
+          </div>
         </div>
       )}
 

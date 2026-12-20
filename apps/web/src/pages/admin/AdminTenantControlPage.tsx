@@ -60,17 +60,18 @@ export function AdminTenantControlPage() {
     return (
       <div className="space-y-5">
         <div
-          className="rounded-2xl bg-[#0A0F14] text-white p-5 sm:p-6 border border-slate-800 shadow-[0_12px_32px_-16px_rgba(10,15,20,0.45)]"
+          data-corbel-hero=""
+          className="rounded-[22px] text-white p-5 sm:p-6 border border-white/15 shadow-[0_18px_36px_-22px_rgba(15,35,50,0.45)]"
           style={{
-            backgroundImage:
-              'radial-gradient(ellipse 60% 110% at 100% 0%, rgba(16, 185, 129, 0.2), transparent 65%)',
+            background:
+              'var(--admin-banner-bg, linear-gradient(135deg, #1f4d6a 0%, #16374d 68%, #1d4a44 100%))',
           }}
         >
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-[10.5px] font-semibold text-emerald-300 mb-2">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/12 border border-white/20 text-[10.5px] font-semibold text-white/95 mb-2">
             <Building2 className="h-3 w-3" /> Isolated Tenant Operations
           </div>
           <h1 className="text-xl sm:text-2xl font-display font-bold text-white tracking-tight">Tenant Control</h1>
-          <p className="text-xs text-slate-400 mt-1 max-w-2xl">
+          <p className="text-xs text-white/75 mt-1 max-w-2xl">
             Select a customer organization to manage its environment, memberships, entitlements, integrations, and branded experience in strict isolation.
           </p>
         </div>

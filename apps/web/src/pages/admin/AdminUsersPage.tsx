@@ -385,20 +385,21 @@ export function AdminUsersPage() {
   return (
     <div className="space-y-5">
       <div
-        className="rounded-2xl bg-[#0A0F14] text-white p-5 sm:p-6 border border-slate-800 shadow-[0_12px_32px_-16px_rgba(10,15,20,0.45)] flex flex-wrap items-center justify-between gap-4"
+        data-corbel-hero=""
+        className="rounded-[22px] text-white p-5 sm:p-6 border border-white/15 shadow-[0_18px_36px_-22px_rgba(15,35,50,0.45)] flex flex-wrap items-center justify-between gap-4"
         style={{
-          backgroundImage:
-            'radial-gradient(ellipse 60% 110% at 100% 0%, rgba(16, 185, 129, 0.2), transparent 65%)',
+          background:
+            'var(--admin-banner-bg, linear-gradient(135deg, #1f4d6a 0%, #16374d 68%, #1d4a44 100%))',
         }}
       >
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-[10.5px] font-semibold text-emerald-300 mb-2">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/12 border border-white/20 text-[10.5px] font-semibold text-white/95 mb-2">
             <Shield className="h-3 w-3" /> Role-Based Access Control
           </div>
           <h1 className="text-xl sm:text-2xl font-display font-bold text-white tracking-tight">
             Users &amp; Access Control
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-white/75 mt-1">
             Create isolated Platform Admin accounts, assign granular admin roles, and manage customer organization memberships.
           </p>
         </div>
@@ -408,33 +409,33 @@ export function AdminUsersPage() {
             setCreateForm({ fullName: '', email: '', password: '', permissions: ['*'] });
             setCreateOpen(true);
           }}
-          className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold border-0 rounded-xl px-4 h-9"
+          className="bg-white hover:bg-white/90 text-[#14202a] font-semibold border-0 rounded-full px-4 h-9 shadow-sm"
         >
           <UserPlus className="h-4 w-4" /> Create Admin User
         </Button>
       </div>
 
-      <Card className="p-3.5 rounded-2xl border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-wrap items-center gap-3">
+      <Card className="p-3.5 rounded-[22px] bg-white/80 backdrop-blur-md border-[var(--cb-line,rgba(20,32,42,0.09))] shadow-[0_1px_0_rgba(255,255,255,0.75)_inset,0_18px_36px_-26px_rgba(28,60,82,0.18)] flex flex-wrap items-center gap-3">
         <div className="relative flex-1 min-w-[220px]">
-          <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="h-3.5 w-3.5 text-[var(--cb-faint,#5f6d78)] absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by user name or email..."
-            className="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 bg-slate-50/70 text-xs text-slate-900 focus:bg-white focus:outline-none focus:border-emerald-500"
+            className="w-full h-9 pl-9 pr-3.5 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/75 text-xs text-[var(--cb-text,#14202a)] placeholder:text-[var(--cb-faint,#5f6d78)] focus:bg-white focus:outline-none"
           />
         </div>
-        <div className="inline-flex items-center p-1 rounded-xl bg-slate-100/90 border border-slate-200/70 gap-0.5">
+        <div className="inline-flex items-center p-1 rounded-full bg-[var(--cb-well,rgba(20,32,42,0.06))] border border-[var(--cb-line,rgba(20,32,42,0.09))] gap-0.5">
           {(['all', 'admins', 'disabled'] as const).map((f) => (
             <button
               key={f}
               type="button"
               onClick={() => setFilter(f)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all ${
                 filter === f
-                  ? 'bg-[#0A0F14] text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                  : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
               }`}
             >
               {f === 'all' ? 'All Users' : f === 'admins' ? 'Platform Admins' : 'Disabled'}
@@ -443,7 +444,7 @@ export function AdminUsersPage() {
         </div>
       </Card>
 
-      <Card className="overflow-hidden rounded-2xl border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <Card className="overflow-hidden rounded-[22px] bg-white/80 backdrop-blur-md border-[var(--cb-line,rgba(20,32,42,0.09))] shadow-[0_1px_0_rgba(255,255,255,0.75)_inset,0_18px_36px_-26px_rgba(28,60,82,0.22)]">
         {usersQuery.isLoading ? (
           <div className="p-4 space-y-3">
             {Array.from({ length: 4 }).map((_, i) => (
@@ -460,14 +461,14 @@ export function AdminUsersPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200/80 bg-slate-50/80 text-[10.5px] font-bold uppercase tracking-[0.06em] text-slate-500">
+                <tr className="border-b border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.04))] text-[10.5px] font-bold uppercase tracking-[0.06em] text-[var(--cb-muted,#4c5a65)]">
                   <th className="py-3 px-4">User</th>
                   <th className="py-3 px-4">Organizations &amp; Roles</th>
                   <th className="py-3 px-4">Access</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
+              <tbody className="divide-y divide-[var(--cb-line,rgba(20,32,42,0.07))] text-xs">
                 {usersQuery.data.map((u) => {
                   const isSelf = u.id === currentUser?.id;
                   const isDisabled = Boolean(u.deletedAt);
@@ -478,23 +479,23 @@ export function AdminUsersPage() {
                     .slice(0, 2)
                     .toUpperCase();
                   return (
-                    <tr key={u.id} className="hover:bg-emerald-50/35 transition-colors">
+                    <tr key={u.id} className="hover:bg-white/70 transition-colors">
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3">
                           <div
-                            className={`h-8 w-8 rounded-xl text-[11px] font-bold flex items-center justify-center shrink-0 ${
+                            className={`h-8 w-8 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${
                               u.isPlatformAdmin
-                                ? 'bg-[#0A0F14] text-emerald-400 ring-1 ring-emerald-500/30'
-                                : 'bg-slate-100 text-slate-700 ring-1 ring-slate-200/80'
+                                ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)]'
+                                : 'bg-[var(--cb-well,rgba(20,32,42,0.06))] text-[var(--cb-text,#14202a)] ring-1 ring-[var(--cb-line,rgba(20,32,42,0.09))]'
                             }`}
                           >
                             {initials}
                           </div>
                           <div className="min-w-0">
-                            <p className="font-semibold text-slate-900">
-                              {u.fullName} {isSelf && <span className="text-emerald-600 font-medium">(You)</span>}
+                            <p className="font-semibold text-[var(--cb-text,#14202a)]">
+                              {u.fullName} {isSelf && <span className="text-[var(--cb-primary-ink,#1d5578)] font-medium">(You)</span>}
                             </p>
-                            <p className="text-[11px] text-slate-500">{u.email}</p>
+                            <p className="text-[11px] text-[var(--cb-faint,#5f6d78)]">{u.email}</p>
                           </div>
                         </div>
                       </td>

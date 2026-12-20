@@ -5,7 +5,6 @@ import {
   Bot,
   CalendarCheck,
   Check,
-  ChevronDown,
   Database,
   FileSearch,
   Headphones,
@@ -20,6 +19,7 @@ import {
 import { Card } from '../ui/Primitives';
 import { cn } from '../../lib/cn';
 import { SignUpLink } from '../SignUpLink';
+import { CenteredFaq } from '../ui/centered-faq';
 
 /* -------------------------------------------------------------------------- */
 /* 1. Interactive "How It Works" Live Pipeline Showcase                       */
@@ -87,10 +87,10 @@ export function InteractivePipelineSection() {
   return (
     <section className="max-w-6xl mx-auto px-6 py-20">
       <div className="max-w-2xl mb-12">
-        <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
+        <p className="text-xs font-semibold uppercase tracking-wider text-[#2EB34D]">
           How It Works
         </p>
-        <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
+        <h2 className="text-2xl md:text-3xl font-display font-bold text-[#171717] mt-2">
           From cold reply to booked meeting in under two minutes
         </h2>
         <p className="text-sm text-[#4B5563] mt-3 leading-relaxed">
@@ -112,7 +112,7 @@ export function InteractivePipelineSection() {
                 className={cn(
                   'w-full text-left rounded-2xl border p-5 transition-all',
                   isActive
-                    ? 'bg-white border-[#10B981] shadow-[0_12px_30px_-10px_rgba(16,185,129,0.2)]'
+                    ? 'bg-white border-[#39C95A] shadow-[0_12px_30px_-10px_rgba(57,201,90,0.2)]'
                     : 'bg-[#F8FAFC] border-[#E2E8F0] hover:bg-white hover:border-[#CBD5E1]'
                 )}
               >
@@ -121,14 +121,14 @@ export function InteractivePipelineSection() {
                     className={cn(
                       'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg font-mono text-xs font-bold transition-colors',
                       isActive
-                        ? 'bg-[#059669] text-white'
+                        ? 'bg-[#2EB34D] text-white'
                         : 'bg-white border border-[#E2E8F0] text-[#64748B]'
                     )}
                   >
                     {item.step}
                   </span>
                   <div>
-                    <h3 className="text-sm font-semibold text-[#0F172A]">{item.title}</h3>
+                    <h3 className="text-sm font-semibold text-[#171717]">{item.title}</h3>
                     <p className="text-xs text-[#4B5563] mt-1 leading-relaxed">{item.desc}</p>
                   </div>
                 </div>
@@ -139,10 +139,10 @@ export function InteractivePipelineSection() {
 
         {/* Right: Live Interactive Preview Stage */}
         <div className="lg:col-span-6 lg:sticky lg:top-24">
-          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#061A17] via-[#0B2923] to-[#0A131C] p-6 sm:p-8 text-white shadow-[0_24px_60px_-16px_rgba(6,24,21,0.35)]">
+          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#171717] via-[#1E241F] to-[#171717] p-6 sm:p-8 text-white shadow-[0_24px_60px_-16px_rgba(23,23,23,0.35)]">
             <div
               className="pointer-events-none absolute -top-20 -right-20 h-64 w-64 rounded-full opacity-30 blur-3xl"
-              style={{ background: 'radial-gradient(circle, #10B981 0%, transparent 70%)' }}
+              style={{ background: 'radial-gradient(circle, #39C95A 0%, transparent 70%)' }}
             />
 
             <div className="relative z-10 flex items-center justify-between gap-2 pb-5 border-b border-white/10">
@@ -291,16 +291,16 @@ export function AgentsShowcaseSection() {
       <div className="max-w-6xl mx-auto px-6 py-20">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
           <div className="max-w-2xl">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#2EB34D]">
               7 Specialized AI Sales Agents
             </p>
-            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
+            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#171717] mt-2">
               A purpose-built AI workforce — not a generic chatbot
             </h2>
           </div>
           <Link
             to="/ai-agents"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#059669] hover:text-[#047857]"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#2EB34D] hover:text-[#269641]"
           >
             Explore all 7 agents <ArrowRight className="h-3.5 w-3.5" />
           </Link>
@@ -319,12 +319,12 @@ export function AgentsShowcaseSection() {
                 className={cn(
                   'inline-flex items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold border transition-all',
                   active
-                    ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-sm'
-                    : 'bg-white text-[#374151] border-[#E2E8F0] hover:border-[#10B981] hover:text-[#0F172A]'
+                    ? 'bg-[#171717] text-white border-[#171717] shadow-sm'
+                    : 'bg-white text-[#374151] border-[#E2E8F0] hover:border-[#39C95A] hover:text-[#171717]'
                 )}
               >
                 <Icon
-                  className={cn('h-3.5 w-3.5', active ? 'text-[#34D399]' : 'text-[#059669]')}
+                  className={cn('h-3.5 w-3.5', active ? 'text-[#39C95A]' : 'text-[#2EB34D]')}
                 />
                 {agent.shortName}
               </button>
@@ -337,19 +337,19 @@ export function AgentsShowcaseSection() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-7 space-y-4">
               <div className="inline-flex items-center gap-2.5">
-                <div className="h-10 w-10 rounded-xl bg-[#ECFDF5] border border-[#D1FAE5] flex items-center justify-center text-[#059669]">
+                <div className="h-10 w-10 rounded-xl bg-[#EFFAF1] border border-[#C8EED0] flex items-center justify-center text-[#2EB34D]">
                   <ActiveIcon className="h-5 w-5" />
                 </div>
                 <div>
-                  <h3 className="text-lg font-display font-bold text-[#0F172A]">{current.name}</h3>
-                  <p className="text-xs font-medium text-[#059669]">{current.tagline}</p>
+                  <h3 className="text-lg font-display font-bold text-[#171717]">{current.name}</h3>
+                  <p className="text-xs font-medium text-[#2EB34D]">{current.tagline}</p>
                 </div>
               </div>
               <p className="text-sm text-[#4B5563] leading-relaxed">{current.desc}</p>
               <div className="pt-2">
                 <SignUpLink
                   icon={<ArrowRight className="h-3.5 w-3.5" />}
-                  className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold transition-colors"
+                  className="inline-flex items-center gap-2 h-10 px-5 rounded-full bg-[#2EB34D] hover:bg-[#269641] text-white text-xs font-semibold transition-colors"
                 >
                   Deploy {current.shortName} Agent
                 </SignUpLink>
@@ -363,8 +363,8 @@ export function AgentsShowcaseSection() {
                 </p>
                 <ul className="space-y-1.5">
                   {current.triggers.map((t) => (
-                    <li key={t} className="flex items-center gap-2 text-xs text-[#0F172A]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                    <li key={t} className="flex items-center gap-2 text-xs text-[#171717]">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#39C95A]" />
                       {t}
                     </li>
                   ))}
@@ -374,8 +374,8 @@ export function AgentsShowcaseSection() {
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-[#64748B] mb-1.5">
                   Verified Output
                 </p>
-                <div className="inline-flex items-center gap-2 rounded-lg bg-[#ECFDF5] border border-[#D1FAE5] px-3 py-2 text-xs font-medium text-[#065F46] w-full">
-                  <ShieldCheck className="h-4 w-4 text-[#059669] shrink-0" />
+                <div className="inline-flex items-center gap-2 rounded-lg bg-[#EFFAF1] border border-[#C8EED0] px-3 py-2 text-xs font-medium text-[#171717] w-full">
+                  <ShieldCheck className="h-4 w-4 text-[#2EB34D] shrink-0" />
                   <span>{current.output}</span>
                 </div>
               </div>
@@ -454,10 +454,10 @@ export function LandingPricingSection() {
     <section className="max-w-6xl mx-auto px-6 py-20">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
         <div className="max-w-2xl">
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
+          <p className="text-xs font-semibold uppercase tracking-wider text-[#2EB34D]">
             Transparent SaaS Pricing
           </p>
-          <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
+          <h2 className="text-2xl md:text-3xl font-display font-bold text-[#171717] mt-2">
             Scale your AI sales team predictably
           </h2>
           <p className="text-sm text-[#4B5563] mt-2">
@@ -472,7 +472,7 @@ export function LandingPricingSection() {
             onClick={() => setAnnual(false)}
             className={cn(
               'px-4 py-1.5 rounded-full text-xs font-semibold transition-all',
-              !annual ? 'bg-white text-[#0F172A] shadow-sm' : 'text-[#64748B]'
+              !annual ? 'bg-white text-[#171717] shadow-sm' : 'text-[#64748B]'
             )}
           >
             Monthly
@@ -482,11 +482,11 @@ export function LandingPricingSection() {
             onClick={() => setAnnual(true)}
             className={cn(
               'px-4 py-1.5 rounded-full text-xs font-semibold transition-all inline-flex items-center gap-1.5',
-              annual ? 'bg-white text-[#0F172A] shadow-sm' : 'text-[#64748B]'
+              annual ? 'bg-white text-[#171717] shadow-sm' : 'text-[#64748B]'
             )}
           >
             Annual
-            <span className="rounded-full bg-[#ECFDF5] text-[#059669] px-2 py-0.5 text-[10px] font-bold">
+            <span className="rounded-full bg-[#EFFAF1] text-[#2EB34D] px-2 py-0.5 text-[10px] font-bold">
               -20%
             </span>
           </button>
@@ -499,8 +499,8 @@ export function LandingPricingSection() {
           const planButton = cn(
             'mt-7 inline-flex items-center justify-center gap-1.5 h-10 rounded-xl text-xs font-semibold transition-colors',
             plan.popular
-              ? 'bg-[#10B981] hover:bg-[#059669] text-white'
-              : 'bg-[#F8FAFC] hover:bg-[#0F172A] hover:text-white text-[#0F172A] border border-[#E2E8F0]'
+              ? 'bg-[#39C95A] hover:bg-[#2EB34D] text-white'
+              : 'bg-[#F8FAFC] hover:bg-[#171717] hover:text-white text-[#171717] border border-[#E2E8F0]'
           );
           return (
             <div
@@ -508,8 +508,8 @@ export function LandingPricingSection() {
               className={cn(
                 'rounded-2xl p-6 flex flex-col justify-between border transition-all',
                 plan.popular
-                  ? 'bg-[#061A17] text-white border-[#059669] shadow-[0_20px_50px_-14px_rgba(6,24,21,0.35)]'
-                  : 'bg-white text-[#0F172A] border-[#E2E8F0] hover:border-[#CBD5E1]'
+                  ? 'bg-[#171717] text-white border-[#2EB34D] shadow-[0_20px_50px_-14px_rgba(23,23,23,0.35)]'
+                  : 'bg-white text-[#171717] border-[#E2E8F0] hover:border-[#CBD5E1]'
               )}
             >
               <div>
@@ -553,7 +553,7 @@ export function LandingPricingSection() {
                       <Check
                         className={cn(
                           'h-3.5 w-3.5 shrink-0',
-                          plan.popular ? 'text-emerald-400' : 'text-[#059669]'
+                          plan.popular ? 'text-emerald-400' : 'text-[#2EB34D]'
                         )}
                       />
                       <span className={plan.popular ? 'text-white/90' : 'text-[#374151]'}>
@@ -610,49 +610,15 @@ const FAQS = [
 ];
 
 export function LandingFaqSection() {
-  const [openIndex, setOpenIndex] = useState<number | null>(0);
-
   return (
     <section className="border-t border-[#E5E7EB] bg-[#F8F9FB]">
-      <div className="max-w-4xl mx-auto px-6 py-20">
-        <div className="text-center max-w-xl mx-auto mb-10">
-          <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">FAQ</p>
-          <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
-            Common questions from sales teams &amp; agencies
-          </h2>
-        </div>
-
-        <div className="space-y-3">
-          {FAQS.map((item, idx) => {
-            const isOpen = openIndex === idx;
-            return (
-              <div
-                key={item.q}
-                className="rounded-2xl border border-[#E2E8F0] bg-white overflow-hidden transition-all"
-              >
-                <button
-                  type="button"
-                  onClick={() => setOpenIndex(isOpen ? null : idx)}
-                  className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left"
-                >
-                  <span className="text-sm font-semibold text-[#0F172A]">{item.q}</span>
-                  <ChevronDown
-                    className={cn(
-                      'h-4 w-4 text-[#64748B] shrink-0 transition-transform duration-200',
-                      isOpen && 'rotate-180 text-[#059669]'
-                    )}
-                  />
-                </button>
-                {isOpen && (
-                  <div className="px-5 pb-4 text-xs sm:text-sm text-[#4B5563] leading-relaxed border-t border-[#F1F5F9] pt-3">
-                    {item.a}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      <CenteredFaq
+        eyebrow="FAQ"
+        title="Common questions from sales teams & agencies"
+        subtitle="Everything you need to know about grounding, approvals, multi-tenant isolation, and integrations."
+        items={FAQS.map((item) => ({ question: item.q, answer: item.a }))}
+        contact={{ label: 'Contact support', href: '/contact' }}
+      />
     </section>
   );
 }

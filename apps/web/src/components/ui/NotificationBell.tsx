@@ -27,7 +27,7 @@ export function NotificationBell() {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="relative h-8 w-8 rounded-lg border border-[#E5E7EB] bg-white flex items-center justify-center text-[#4B5563] hover:bg-[#F8F9FB]"
+        className="relative h-8 w-8 rounded-full border border-[rgba(20,32,42,0.1)] bg-white/80 flex items-center justify-center text-[#14202a] hover:bg-white shadow-[0_2px_8px_-4px_rgba(20,32,42,0.16)] transition-colors"
         aria-label={unread.length ? `Notifications, ${unread.length} unread` : 'Notifications'}
         aria-expanded={open}
       >

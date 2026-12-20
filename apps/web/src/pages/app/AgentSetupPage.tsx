@@ -20,6 +20,7 @@ import {
 import { api, ApiClientError } from '../../lib/api';
 import { useAuthStore } from '../../store/auth';
 import { useToastStore } from '../../store/toast';
+import { useCorbelPalette } from '../../styles/corbel-shell-theme';
 
 interface KnowledgeResource {
   id: string;
@@ -180,6 +181,7 @@ export function AgentSetupPage() {
   const queryClient = useQueryClient();
   const { activeOrgId, activeWorkspaceId } = useAuthStore();
   const pushToast = useToastStore((s) => s.push);
+  const [palette] = useCorbelPalette();
 
   const [step, setStep] = useState<number>(1);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -465,40 +467,45 @@ export function AgentSetupPage() {
     .flatMap((p) => p.models.map((m) => ({ id: m.id, label: `${p.name}: ${m.displayName}` })));
 
   return (
-    <div className="min-h-screen bg-[#F8F9FB] text-[#111827] flex flex-col">
+    <div
+      data-palette={palette}
+      className="min-h-screen app-corbel-shell cb-scope cb-mesh-backdrop text-[var(--cb-text,#14202a)] flex flex-col"
+    >
       {/* Sticky Top Header */}
-      <header className="sticky top-0 z-20 bg-white border-b border-[#E5E7EB]">
+      <header className="sticky top-0 z-20 bg-white/75 backdrop-blur-md border-b border-[var(--cb-line,rgba(20,32,42,0.09))]">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <button
               type="button"
               onClick={() => navigate('/app/agents')}
               aria-label="Close agent setup"
-              className="h-8 w-8 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#111827] hover:bg-[#F3F4F6] transition-colors shrink-0"
+              className="h-8 w-8 rounded-full flex items-center justify-center text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] hover:bg-[var(--cb-well,rgba(20,32,42,0.06))] transition-colors shrink-0"
             >
               <X className="h-4 w-4" />
             </button>
-            <div className="h-5 w-px bg-[#E5E7EB] shrink-0" />
+            <div className="h-5 w-px bg-[var(--cb-line,rgba(20,32,42,0.09))] shrink-0" />
             <div className="min-w-0">
-              <h1 className="text-sm font-semibold text-[#111827] truncate">
+              <h1 className="text-sm font-semibold text-[var(--cb-text,#14202a)] truncate">
                 Set up your Inbox Agent
               </h1>
-              <p className="text-xs text-[#6B7280] truncate">{currentStepMeta.subtitle}</p>
+              <p className="text-xs text-[var(--cb-muted,#4c5a65)] truncate">{currentStepMeta.subtitle}</p>
             </div>
           </div>
 
-          <span className="shrink-0 inline-flex items-center rounded-md bg-[#F3F4F6] px-2.5 py-1 text-[11px] font-medium text-[#6B7280]">
-            {hasUnsavedChanges ? 'Draft saved locally' : 'Not saved yet'}
-          </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="inline-flex items-center rounded-full bg-[var(--cb-well,rgba(20,32,42,0.06))] border border-[var(--cb-line,rgba(20,32,42,0.09))] px-3 py-1 text-[11px] font-medium text-[var(--cb-muted,#4c5a65)]">
+              {hasUnsavedChanges ? 'Draft saved locally' : 'Not saved yet'}
+            </span>
+          </div>
         </div>
       </header>
 
       {/* Main Centered Container */}
       <main className="flex-1 w-full max-w-4xl mx-auto px-4 sm:px-6 py-7">
         {/* Card Wrapper */}
-        <div className="bg-white rounded-2xl border border-[#E5E7EB] shadow-[0_1px_2px_rgba(16,24,40,0.04)] overflow-hidden">
+        <div className="cb-pane overflow-hidden !bg-white/80">
           {/* 6-Step Horizontal Stepper Bar */}
-          <div className="grid grid-cols-3 sm:grid-cols-6 border-b border-[#E5E7EB] bg-[#FAFAFB]">
+          <div className="grid grid-cols-3 sm:grid-cols-6 border-b border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.035))]">
             {STEPS.map((s) => {
               const isActive = step === s.id;
               const isDone = step > s.id;
@@ -511,30 +518,33 @@ export function AgentSetupPage() {
                       setStep(s.id);
                     }
                   }}
-                  className={`relative px-3 py-3.5 text-center transition-colors border-r last:border-r-0 border-[#F1F3F6] ${
+                  className={`relative px-3 py-3.5 text-center transition-colors border-r last:border-r-0 border-[var(--cb-line,rgba(20,32,42,0.07))] ${
                     isActive
-                      ? 'bg-white text-[#111827]'
+                      ? 'bg-white/95 text-[var(--cb-text,#14202a)]'
                       : isDone
-                        ? 'text-[#374151] hover:bg-white/70'
-                        : 'text-[#9CA3AF] hover:bg-white/50'
+                        ? 'text-[var(--cb-muted,#4c5a65)] hover:bg-white/60'
+                        : 'text-[var(--cb-faint,#64748b)]/75 hover:bg-white/50'
                   }`}
                 >
                   {isActive && (
-                    <span className="absolute top-0 inset-x-0 h-[2.5px] bg-[#111827]" />
+                    <span
+                      className="absolute top-0 inset-x-0 h-[3px]"
+                      style={{ backgroundColor: 'var(--cb-primary, #2a6f9a)' }}
+                    />
                   )}
                   <div className="flex items-center justify-center gap-1.5 text-xs">
                     <span
-                      className={`text-[10px] font-semibold tracking-wider uppercase ${
-                        isActive ? 'text-[#111827]' : 'text-[#9CA3AF]'
+                      className={`text-[10px] font-bold tracking-wider uppercase ${
+                        isActive ? 'text-[var(--cb-primary-ink,#1d5578)]' : 'text-[var(--cb-faint,#64748b)]'
                       }`}
                     >
                       {s.code}
                     </span>
-                    <span className="text-[#D1D5DB]">|</span>
-                    <span className={`font-medium ${isActive ? 'text-[#111827]' : ''}`}>
+                    <span className="text-[var(--cb-line-2,rgba(20,32,42,0.2))]">|</span>
+                    <span className={`font-medium ${isActive ? 'text-[var(--cb-text,#14202a)] font-semibold' : ''}`}>
                       {s.label}
                     </span>
-                    {isDone && <Check className="h-3 w-3 text-[#10B981]" />}
+                    {isDone && <Check className="h-3 w-3 text-emerald-600" />}
                   </div>
                 </button>
               );
@@ -719,7 +729,7 @@ export function AgentSetupPage() {
                   <div>
                     <div className="flex items-center gap-2">
                       <h2 className="text-sm font-semibold text-[#111827]">Knowledge</h2>
-                      <span className="inline-flex items-center rounded-full bg-[#111827] px-2.5 py-0.5 text-[10px] font-semibold tracking-wider text-white uppercase">
+                      <span className="inline-flex items-center rounded-full bg-[var(--cb-pill,#14202a)] px-2.5 py-0.5 text-[10px] font-semibold tracking-wider text-[var(--cb-on-pill,#f3f7f8)] uppercase">
                         Recommended
                       </span>
                     </div>
@@ -787,7 +797,7 @@ export function AgentSetupPage() {
                         type="button"
                         onClick={handleAddResource}
                         aria-label="Add knowledge resource"
-                        className="h-10 w-10 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white flex items-center justify-center transition-colors shrink-0"
+                        className="h-10 w-10 rounded-full bg-[var(--cb-pill,#14202a)] hover:opacity-90 text-[var(--cb-on-pill,#f3f7f8)] flex items-center justify-center transition-opacity shrink-0"
                       >
                         <Plus className="h-4 w-4" />
                       </button>
@@ -880,35 +890,35 @@ export function AgentSetupPage() {
                         key={ch.key}
                         type="button"
                         onClick={() => toggleChannel(ch.key)}
-                        className={`text-left p-4 rounded-xl border transition-all ${
+                        className={`text-left p-4 rounded-2xl border transition-all ${
                           selected
-                            ? 'border-[#111827] bg-[#F8F9FB] ring-1 ring-[#111827]'
-                            : 'border-[#E5E7EB] hover:border-[#D1D5DB]'
+                            ? 'border-[var(--cb-primary,#2a6f9a)] bg-[var(--cb-primary-soft,#d6e8f5)]/45 ring-1 ring-[var(--cb-primary,#2a6f9a)]'
+                            : 'border-[var(--cb-line,rgba(20,32,42,0.1))] bg-white/70 hover:bg-white'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-medium text-[#111827] flex items-center gap-2">
-                            <Mail className="h-4 w-4 text-[#4B5563]" />
+                          <span className="text-sm font-medium text-[var(--cb-text,#14202a)] flex items-center gap-2">
+                            <Mail className="h-4 w-4 text-[var(--cb-muted,#4c5a65)]" />
                             {ch.label}
                           </span>
                           <span
                             className={`h-4 w-4 rounded-full border flex items-center justify-center ${
                               selected
-                                ? 'bg-[#111827] border-[#111827] text-white'
-                                : 'border-[#D1D5DB]'
+                                ? 'bg-[var(--cb-pill,#14202a)] border-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)]'
+                                : 'border-[var(--cb-line-2,rgba(20,32,42,0.25))]'
                             }`}
                           >
                             {selected && <Check className="h-2.5 w-2.5" />}
                           </span>
                         </div>
-                        <p className="text-xs text-[#6B7280] mt-1.5">{ch.desc}</p>
+                        <p className="text-xs text-[var(--cb-muted,#4c5a65)] mt-1.5">{ch.desc}</p>
                       </button>
                     );
                   })}
                 </div>
 
                 {/* Live Connected Accounts */}
-                <div className="rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] p-4 space-y-3">
+                <div className="rounded-2xl border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.04))] p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-xs font-semibold text-[#111827]">
                       Connected Workspace Accounts
@@ -1252,24 +1262,24 @@ export function AgentSetupPage() {
                         key={opt.mode}
                         type="button"
                         onClick={() => updateDraft('executionMode', opt.mode)}
-                        className={`text-left p-4 rounded-xl border transition-all flex flex-col justify-between ${
+                        className={`text-left p-4 rounded-2xl border transition-all flex flex-col justify-between ${
                           selected
-                            ? 'border-[#111827] bg-[#F8F9FB] ring-1 ring-[#111827]'
-                            : 'border-[#E5E7EB] hover:border-[#D1D5DB]'
+                            ? 'border-[var(--cb-primary,#2a6f9a)] bg-[var(--cb-primary-soft,#d6e8f5)]/45 ring-1 ring-[var(--cb-primary,#2a6f9a)]'
+                            : 'border-[var(--cb-line,rgba(20,32,42,0.1))] bg-white/70 hover:bg-white'
                         }`}
                       >
                         <div>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-sm font-semibold text-[#111827]">
+                            <span className="text-sm font-semibold text-[var(--cb-text,#14202a)]">
                               {opt.title}
                             </span>
                             {opt.badge && (
-                              <span className="rounded-full bg-[#111827] text-white text-[10px] font-semibold px-2 py-0.5">
+                              <span className="rounded-full bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] text-[10px] font-semibold px-2.5 py-0.5">
                                 {opt.badge}
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-[#6B7280] mt-2 leading-relaxed">{opt.desc}</p>
+                          <p className="text-xs text-[var(--cb-muted,#4c5a65)] mt-2 leading-relaxed">{opt.desc}</p>
                         </div>
                       </button>
                     );
@@ -1306,31 +1316,31 @@ export function AgentSetupPage() {
                 </div>
 
                 {/* Review Summary Box */}
-                <div className="rounded-xl border border-[#E5E7EB] bg-[#FAFAFB] p-4 space-y-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#111827]">
+                <div className="rounded-2xl border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.045))] p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-[var(--cb-text,#14202a)]">
                     <ShieldCheck className="h-4 w-4 text-emerald-600" />
                     Ready to create your Inbox Agent
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 text-xs">
                     <div>
-                      <span className="text-[#6B7280] block">Agent</span>
-                      <span className="font-medium text-[#111827]">
+                      <span className="text-[var(--cb-faint,#64748b)] block">Agent</span>
+                      <span className="font-semibold text-[var(--cb-text,#14202a)]">
                         {draft.agentName || 'Unnamed Agent'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-[#6B7280] block">Company</span>
-                      <span className="font-medium text-[#111827]">
+                      <span className="text-[var(--cb-faint,#64748b)] block">Company</span>
+                      <span className="font-semibold text-[var(--cb-text,#14202a)]">
                         {draft.companyName || '—'}
                       </span>
                     </div>
                     <div>
-                      <span className="text-[#6B7280] block">Objective</span>
-                      <span className="font-medium text-[#111827]">{draft.mainObjective}</span>
+                      <span className="text-[var(--cb-faint,#64748b)] block">Objective</span>
+                      <span className="font-semibold text-[var(--cb-text,#14202a)]">{draft.mainObjective}</span>
                     </div>
                     <div>
-                      <span className="text-[#6B7280] block">Knowledge items</span>
-                      <span className="font-medium text-[#111827]">
+                      <span className="text-[var(--cb-faint,#64748b)] block">Knowledge items</span>
+                      <span className="font-semibold text-[var(--cb-text,#14202a)]">
                         {draft.resources.length +
                           (draft.whatCompanyDoes.trim() ? 1 : 0) +
                           (draft.faqText.trim() ? 1 : 0)}{' '}
@@ -1349,7 +1359,7 @@ export function AgentSetupPage() {
           <button
             type="button"
             onClick={handleBack}
-            className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-xs font-medium text-[#374151] transition-colors"
+            className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/85 hover:bg-white text-xs font-semibold text-[var(--cb-text,#14202a)] transition-colors"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
             Back
@@ -1359,7 +1369,7 @@ export function AgentSetupPage() {
             type="button"
             disabled={createAgentMutation.isPending}
             onClick={handleNext}
-            className="inline-flex items-center gap-1.5 h-10 px-6 rounded-full bg-[#111827] hover:bg-[#1F2937] disabled:opacity-60 text-xs font-medium text-white transition-colors"
+            className="inline-flex items-center gap-1.5 h-10 px-6 rounded-full bg-[var(--cb-pill,#14202a)] hover:opacity-90 disabled:opacity-60 text-xs font-semibold text-[var(--cb-on-pill,#f3f7f8)] transition-opacity shadow-sm"
           >
             {createAgentMutation.isPending ? (
               <>

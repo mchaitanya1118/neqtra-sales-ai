@@ -12,19 +12,22 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant = 'primary', size = 'md', loading, disabled, children, ...props }, ref) => {
     const variants = {
       primary:
-        'bg-[#111827] text-white hover:bg-[#1F2937] border border-transparent shadow-sm',
+        'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] hover:opacity-90 border border-transparent shadow-sm',
       secondary:
-        'bg-white text-[#111827] hover:bg-[#F8F9FB] border border-[#E5E7EB] shadow-card',
-      outline: 'bg-white text-[#111827] hover:bg-[#F8F9FB] border border-[#E5E7EB]',
-      pill: 'bg-[#111827] text-white hover:bg-[#1F2937] border border-transparent rounded-full shadow-sm',
-      ghost: 'bg-transparent text-[#4B5563] hover:bg-[#F1F3F6] hover:text-[#111827]',
-      danger: 'bg-[#DC2626] text-white hover:bg-[#B91C1C] border border-transparent',
+        'bg-white/85 text-[var(--cb-text,#14202a)] hover:bg-white border border-[var(--cb-line-2,rgba(20,32,42,0.14))] shadow-[0_2px_8px_-4px_rgba(20,32,42,0.12)]',
+      outline:
+        'bg-white/75 text-[var(--cb-text,#14202a)] hover:bg-white border border-[var(--cb-line-2,rgba(20,32,42,0.14))]',
+      pill:
+        'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] hover:opacity-90 border border-transparent rounded-full shadow-sm',
+      ghost:
+        'bg-transparent text-[var(--cb-muted,#4c5a65)] hover:bg-[var(--cb-well,rgba(20,32,42,0.06))] hover:text-[var(--cb-text,#14202a)]',
+      danger: 'bg-rose-600 text-white hover:bg-rose-700 border border-transparent shadow-sm',
     };
 
     const sizes = {
-      sm: 'h-8 px-3 text-xs font-medium rounded-md',
-      md: 'h-9 px-4 text-sm font-medium rounded-lg',
-      lg: 'h-11 px-5 text-sm font-semibold rounded-lg',
+      sm: 'h-8 px-3.5 text-xs font-semibold rounded-full',
+      md: 'h-9 px-4 text-sm font-semibold rounded-full',
+      lg: 'h-11 px-5 text-sm font-semibold rounded-full',
     };
 
     return (
@@ -32,7 +35,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         disabled={disabled || loading}
         className={cn(
-          'inline-flex items-center justify-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-1 disabled:opacity-50 disabled:pointer-events-none',
+          'inline-flex items-center justify-center gap-2 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cb-primary-soft,#d6e8f5)] focus-visible:ring-offset-1 disabled:opacity-50 disabled:pointer-events-none',
           variants[variant],
           sizes[size],
           className

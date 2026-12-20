@@ -17,6 +17,9 @@ import {
   Workflow,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Primitives';
+import { HoverFeatureGrid } from '../../components/ui/hover-feature-grid';
+import { LogoMarquee } from '../../components/ui/logo-marquee';
+import { OrbitCta } from '../../components/ui/orbit-cta';
 import { ProviderIcon } from '../../components/ui/ProviderIcon';
 import { HeroIntelligenceDiagram } from '../../components/marketing/HeroIntelligenceDiagram';
 import {
@@ -25,7 +28,7 @@ import {
   LandingFaqSection,
   LandingPricingSection,
 } from '../../components/marketing/LandingInteractiveSections';
-import { SignUpLink } from '../../components/SignUpLink';
+import { useAuthStore } from '../../store/auth';
 
 const CAPABILITIES = [
   {
@@ -138,6 +141,7 @@ const INTEGRATION_GROUPS = [
 
 export function HomePage() {
   const { config } = usePublicWebsiteConfig();
+  const signedIn = useAuthStore((s) => Boolean(s.accessToken && s.user));
 
   // A home page published from the admin area's Website Studio replaces this one
   if (
@@ -156,14 +160,14 @@ export function HomePage() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-8 items-center">
               <div className="lg:col-span-6">
                 <div className="inline-flex items-center gap-2 rounded-full border border-[#E5E7EB] bg-white px-3.5 py-1 text-xs font-medium text-[#374151] shadow-[0_1px_2px_rgba(16,24,40,0.04)] mb-4">
-                  <span className="h-2 w-2 rounded-full bg-[#10B981]" />
+                  <span className="h-2 w-2 rounded-full bg-[#39C95A]" />
                   Autonomous AI Sales &amp; Lead Management SaaS
                 </div>
-                <h1 className="text-4xl sm:text-5xl xl:text-[60px] font-display font-bold tracking-[-0.03em] text-[#111827] leading-[1.05]">
+                <h1 className="text-4xl sm:text-5xl xl:text-[60px] font-display font-bold tracking-[-0.03em] text-[#171717] leading-[1.05]">
                   Your AI Sales Team.
                   <br />
                   Always{' '}
-                  <span className="inline-flex items-baseline text-[#10B981]">
+                  <span className="inline-flex items-baseline text-[#39C95A]">
                     <span className="sr-only">O</span>
                     <svg
                       aria-hidden="true"
@@ -193,39 +197,39 @@ export function HomePage() {
                   meetings — with human approval or full autonomy.
                 </p>
                 <div className="mt-6 flex flex-wrap items-center gap-3">
-                  <SignUpLink
-                    icon={<ArrowRight className="h-4 w-4 text-white" />}
-                    className="inline-flex items-center gap-2 h-11 px-6 rounded-full bg-gradient-to-r from-[#111827] from-35% via-[#0B3B2B] via-60% to-[#10B981] hover:brightness-110 text-white text-sm font-semibold shadow-[0_8px_22px_-6px_rgba(16,185,129,0.45)] transition-all"
-                  >
-                    Deploy your first AI agent
-                  </SignUpLink>
                   <Link
-                    to="/features"
-                    className="group relative inline-flex h-11 rounded-full p-[1.5px] overflow-hidden bg-[#10B981]/35 shadow-[0_0_0_1px_rgba(16,185,129,0.28)]"
+                    to={signedIn ? '/app' : '/register'}
+                    className="group relative inline-flex h-12 items-center gap-4 overflow-hidden rounded-full border border-[#111111] bg-[#111111] pl-6 pr-[5px] text-[14.5px] font-medium text-white transition-colors duration-500 hover:border-[#2EB34D]"
                   >
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-[-150%] animate-[spin_3s_linear_infinite]"
-                      style={{
-                        background:
-                          'conic-gradient(from 0deg, transparent 0%, transparent 60%, #6EE7B7 76%, #10B981 88%, #059669 96%, transparent 100%)',
-                      }}
+                      className="hero-cta-sweep pointer-events-none"
                     />
-                    <span className="relative inline-flex items-center gap-2 h-full w-full px-6 rounded-full bg-white group-hover:bg-[#ECFDF5] text-[#111827] text-sm font-semibold transition-colors">
-                      Explore architecture
+                    <span className="relative z-10 whitespace-nowrap text-white transition-colors duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:text-[#111111]">
+                      {signedIn ? 'Open Dashboard' : 'Deploy your first AI agent'}
                     </span>
+                    <span className="relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-full">
+                      <ArrowRight className="h-4 w-4 text-[#111111] transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5" />
+                    </span>
+                  </Link>
+                  <Link
+                    to="/features"
+                    className="inline-flex h-12 items-center gap-2 rounded-full border border-[#C9C9C9] bg-transparent px-6 text-[14.5px] font-medium text-[#111111] transition-colors duration-200 hover:border-[#111111] hover:bg-white/70"
+                  >
+                    <Sparkles className="h-4 w-4 text-[#39C95A]" />
+                    <span>Explore architecture</span>
                   </Link>
                 </div>
                 <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-sans text-[#6B7280]">
                   <span className="flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[#10B981]" /> Strict tenant isolation
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#39C95A]" /> Strict tenant isolation
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[#10B981]" /> OpenAI, Gemini,
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#39C95A]" /> OpenAI, Gemini,
                     Anthropic &amp; Ollama
                   </span>
                   <span className="flex items-center gap-1.5">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-[#10B981]" /> Zero hallucinated
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#39C95A]" /> Zero hallucinated
                     pricing
                   </span>
                 </div>
@@ -238,13 +242,12 @@ export function HomePage() {
           </div>
         </div>
 
-        {/* Bottom-of-fold Provider Trust Strip */}
+        {/* Bottom-of-fold Provider Trust Marquee */}
         <div className="max-w-6xl w-full mx-auto px-6 pb-5 pt-1 shrink-0">
-          <p className="text-center text-[10px] font-semibold uppercase tracking-[0.16em] text-[#9CA3AF] mb-2.5">
-            Works with the tools you already send from
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-3">
-            {[
+          <LogoMarquee
+            title="Works with the tools you already send from"
+            duration={30}
+            logos={[
               { key: 'smartlead', name: 'Smartlead' },
               { key: 'instantly', name: 'Instantly' },
               { key: 'emailbison', name: 'EmailBison' },
@@ -254,16 +257,11 @@ export function HomePage() {
               { key: 'outlook', name: 'Outlook' },
               { key: 'hubspot', name: 'HubSpot' },
               { key: 'slack', name: 'Slack' },
-            ].map((tool) => (
-              <div
-                key={tool.key}
-                className="inline-flex items-center gap-2 text-xs font-medium text-[#4B5563]"
-              >
-                <ProviderIcon provider={tool.key} size={17} />
-                <span>{tool.name}</span>
-              </div>
-            ))}
-          </div>
+            ].map((tool) => ({
+              name: tool.name,
+              renderIcon: <ProviderIcon provider={tool.key} size={18} />,
+            }))}
+          />
         </div>
       </section>
 
@@ -277,7 +275,7 @@ export function HomePage() {
             { value: 'AES-256', label: 'Server-side credential encryption' },
           ].map((metric) => (
             <div key={metric.label} className="text-center lg:text-left">
-              <p className="text-2xl sm:text-3xl font-display font-bold text-[#0F172A] tabular-nums">
+              <p className="text-2xl sm:text-3xl font-display font-bold text-[#171717] tabular-nums">
                 {metric.value}
               </p>
               <p className="text-xs text-[#64748B] mt-1">{metric.label}</p>
@@ -292,36 +290,17 @@ export function HomePage() {
       {/* 4. Platform Capabilities Grid */}
       <section className="border-t border-[#E5E7EB] bg-white">
         <div className="max-w-6xl mx-auto px-6 py-20">
-          <div className="max-w-2xl mb-12">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
-              Platform Capabilities
-            </p>
-            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
-              Engineered for high-velocity sales teams and agencies
-            </h2>
-            <p className="text-sm text-[#4B5563] mt-3 leading-relaxed">
-              Every workflow is backed by structured JSON validation, real database records, and
-              verifiable third-party integrations.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {CAPABILITIES.map((cap) => {
-              const Icon = cap.icon;
-              return (
-                <Card
-                  key={cap.title}
-                  className="p-6 hover:border-[#10B981]/50 hover:shadow-[0_12px_30px_-12px_rgba(15,23,42,0.08)] transition-all"
-                >
-                  <div className="h-10 w-10 rounded-xl bg-[#ECFDF5] border border-[#D1FAE5] flex items-center justify-center text-[#059669] mb-4">
-                    <Icon className="h-5 w-5" />
-                  </div>
-                  <h3 className="text-base font-semibold text-[#0F172A]">{cap.title}</h3>
-                  <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">{cap.desc}</p>
-                </Card>
-              );
-            })}
-          </div>
+          <HoverFeatureGrid
+            eyebrow="Platform Capabilities"
+            title="Engineered for high-velocity sales teams and agencies"
+            subtitle="Every workflow is backed by structured JSON validation, real database records, and verifiable third-party integrations."
+            columns={3}
+            features={CAPABILITIES.map((cap) => ({
+              title: cap.title,
+              description: cap.desc,
+              icon: cap.icon,
+            }))}
+          />
         </div>
       </section>
 
@@ -332,10 +311,10 @@ export function HomePage() {
       <section className="border-t border-[#E5E7EB] bg-white">
         <div className="max-w-6xl mx-auto px-6 py-20">
           <div className="max-w-2xl mb-10">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#2EB34D]">
               Control &amp; Governance
             </p>
-            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
+            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#171717] mt-2">
               Three execution modes, configured per agent
             </h2>
             <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">
@@ -373,7 +352,7 @@ export function HomePage() {
                 key={item.title}
                 className={`p-6 flex flex-col justify-between ${
                   item.highlight
-                    ? 'border-[#10B981] ring-1 ring-[#10B981]/30 shadow-[0_14px_34px_-14px_rgba(16,185,129,0.2)]'
+                    ? 'border-[#39C95A] ring-1 ring-[#39C95A]/30 shadow-[0_14px_34px_-14px_rgba(57,201,90,0.2)]'
                     : ''
                 }`}
               >
@@ -385,21 +364,21 @@ export function HomePage() {
                     <span
                       className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
                         item.highlight
-                          ? 'bg-[#ECFDF5] text-[#059669] border border-[#D1FAE5]'
+                          ? 'bg-[#EFFAF1] text-[#2EB34D] border border-[#C8EED0]'
                           : 'bg-[#F1F5F9] text-[#475569]'
                       }`}
                     >
                       {item.badge}
                     </span>
                   </div>
-                  <h3 className="text-lg font-display font-bold text-[#0F172A] mt-3">
+                  <h3 className="text-lg font-display font-bold text-[#171717] mt-3">
                     {item.title}
                   </h3>
                   <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">{item.desc}</p>
                 </div>
 
-                <div className="mt-5 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs font-medium text-[#065F46]">
-                  <ShieldCheck className="h-3.5 w-3.5 text-[#059669]" />
+                <div className="mt-5 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs font-medium text-[#171717]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[#2EB34D]" />
                   {item.guardrail}
                 </div>
               </Card>
@@ -412,10 +391,10 @@ export function HomePage() {
       <section className="border-t border-[#E5E7EB] bg-[#F8F9FB]">
         <div className="max-w-6xl mx-auto px-6 py-20">
           <div className="max-w-2xl mb-12">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#2EB34D]">
               Built For Modern Revenue Teams
             </p>
-            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
+            <h2 className="text-2xl md:text-3xl font-display font-bold text-[#171717] mt-2">
               Designed for how you actually run outbound &amp; inbound
             </h2>
           </div>
@@ -426,11 +405,11 @@ export function HomePage() {
               return (
                 <Card key={persona.audience} className="p-6 bg-white flex flex-col justify-between">
                   <div>
-                    <div className="inline-flex items-center gap-2 rounded-full bg-[#ECFDF5] border border-[#D1FAE5] px-3 py-1 text-[11px] font-semibold text-[#059669] mb-4">
+                    <div className="inline-flex items-center gap-2 rounded-full bg-[#EFFAF1] border border-[#C8EED0] px-3 py-1 text-[11px] font-semibold text-[#2EB34D] mb-4">
                       <Icon className="h-3.5 w-3.5" />
                       {persona.audience}
                     </div>
-                    <h3 className="text-lg font-display font-bold text-[#0F172A] leading-snug">
+                    <h3 className="text-lg font-display font-bold text-[#171717] leading-snug">
                       {persona.headline}
                     </h3>
                     <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">{persona.desc}</p>
@@ -439,7 +418,7 @@ export function HomePage() {
                   <ul className="mt-5 pt-4 border-t border-[#F1F5F9] space-y-2">
                     {persona.bullets.map((b) => (
                       <li key={b} className="flex items-start gap-2 text-xs text-[#374151]">
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[#10B981] shrink-0 mt-0.5" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[#39C95A] shrink-0 mt-0.5" />
                         <span>{b}</span>
                       </li>
                     ))}
@@ -456,10 +435,10 @@ export function HomePage() {
         <div className="max-w-6xl mx-auto px-6 py-20">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
             <div className="max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[#059669]">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[#2EB34D]">
                 Integrations Ecosystem
               </p>
-              <h2 className="text-2xl md:text-3xl font-display font-bold text-[#0F172A] mt-2">
+              <h2 className="text-2xl md:text-3xl font-display font-bold text-[#171717] mt-2">
                 Official, encrypted, health-monitored connections
               </h2>
               <p className="text-sm text-[#4B5563] mt-2 leading-relaxed">
@@ -468,7 +447,7 @@ export function HomePage() {
               </p>
             </div>
             <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F8FAFC] border border-[#E2E8F0] px-3.5 py-1.5 text-xs font-medium text-[#475569] self-start">
-              <Lock className="h-3.5 w-3.5 text-[#059669]" />
+              <Lock className="h-3.5 w-3.5 text-[#2EB34D]" />
               AES-256-GCM Encrypted
             </div>
           </div>
@@ -476,7 +455,7 @@ export function HomePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {INTEGRATION_GROUPS.map((group) => (
               <Card key={group.title} className="p-6">
-                <h3 className="text-sm font-display font-bold text-[#0F172A] mb-4">
+                <h3 className="text-sm font-display font-bold text-[#171717] mb-4">
                   {group.title}
                 </h3>
                 <div className="flex flex-wrap gap-2.5">
@@ -504,39 +483,16 @@ export function HomePage() {
       {/* 10. Interactive FAQ */}
       <LandingFaqSection />
 
-      {/* 11. Final Conversion CTA Banner */}
-      <section className="border-t border-[#E5E7EB] bg-white px-6 py-16">
-        <div className="max-w-6xl mx-auto relative overflow-hidden rounded-[32px] bg-gradient-to-br from-[#061A17] via-[#0B2923] to-[#0A131C] px-8 py-14 sm:px-14 text-center text-white shadow-[0_28px_70px_-16px_rgba(6,24,21,0.35)]">
-          <div
-            className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-72 w-96 rounded-full opacity-35 blur-3xl"
-            style={{ background: 'radial-gradient(circle, #10B981 0%, transparent 70%)' }}
-          />
-
-          <div className="relative z-10 max-w-2xl mx-auto">
-            <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-white shadow-md p-2 mb-5">
-              <img src="/neqtra-mark.png" alt="Neqtra AI" className="h-7 w-auto object-contain" />
-            </div>
-            <h2 className="text-3xl sm:text-4xl font-display font-bold tracking-[-0.025em] leading-tight">
-              Turn every inbound reply into a booked meeting.
-            </h2>
-            <p className="text-sm sm:text-base text-emerald-100/75 mt-4 leading-relaxed">
-              Provision your isolated Neqtra AI workspace in seconds. Connect your inbox, upload
-              your knowledge base, and deploy your first AI sales agent today.
-            </p>
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
-              <SignUpLink
-                icon={<ArrowRight className="h-4 w-4" />}
-                className="inline-flex items-center gap-2 h-11 px-7 rounded-full bg-[#10B981] hover:bg-[#059669] text-white text-sm font-semibold shadow-[0_10px_24px_-6px_rgba(16,185,129,0.55)] transition-colors"
-              />
-              <Link
-                to="/contact"
-                className="inline-flex items-center gap-2 h-11 px-7 rounded-full border border-white/20 bg-white/[0.06] hover:bg-white/[0.12] text-white text-sm font-semibold transition-colors"
-              >
-                Talk to sales
-              </Link>
-            </div>
-          </div>
-        </div>
+      {/* 11. Final Conversion CTA — Orbit CTA */}
+      <section className="border-t border-[#E5E7EB] bg-white px-6 py-10">
+        <OrbitCta
+          title="Turn every inbound reply into a booked meeting."
+          description="Provision your isolated Neqtra AI workspace in seconds. Connect your inbox, upload your knowledge base, and deploy your first AI sales agent today."
+          ctaLabel={signedIn ? 'Open Dashboard' : 'Start free'}
+          ctaTo={signedIn ? '/app' : '/register'}
+          secondaryLabel="Talk to sales"
+          secondaryTo="/contact"
+        />
       </section>
     </div>
   );

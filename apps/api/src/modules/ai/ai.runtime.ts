@@ -5,6 +5,8 @@ import {
   AIProviderError,
   DEFAULT_MODELS,
   HttpAIProviderTransport,
+  type AICompletionRequest,
+  type AICompletionResponse,
   type AICompletionTransport,
   type AIProviderRuntimeConfig,
   type ProviderFetch,
@@ -56,15 +58,18 @@ export function safeProviderFailureReason(err: unknown): string {
 export function getAIEngine(): AIIntelligenceEngine {
   return new AIIntelligenceEngine({
     testConnection: (config) => activeTransport.testConnection(config),
-    complete: (req) =>
-      activeTransport.complete(req).catch((err) => {
-        if (err instanceof AppError) throw err;
-        logger.warn(
-          { err, providerType: req.config.providerType, modelKey: req.config.modelKey },
-          'AI provider call failed'
-        );
-        throw explainAIError(err, req.config);
-      }),
+    complete: (req) => runAICompletion(req),
+  });
+}
+
+export async function runAICompletion(req: AICompletionRequest): Promise<AICompletionResponse> {
+  return activeTransport.complete(req).catch((err) => {
+    if (err instanceof AppError) throw err;
+    logger.warn(
+      { err, providerType: req.config.providerType, modelKey: req.config.modelKey },
+      'AI provider call failed'
+    );
+    throw explainAIError(err, req.config);
   });
 }
 

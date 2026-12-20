@@ -60,13 +60,13 @@ export function SavedViews({
   if (!workspace || (!views.length && !canEdit)) return null;
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-[#6B7280] font-medium">Saved views:</span>
+      <span className="text-[var(--cb-muted,#4c5a65)] font-medium">Saved views:</span>
       {views.map((view) => (
         <span
           key={view.id}
-          className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-white border border-[#E5E7EB] text-[#374151]"
+          className="inline-flex items-center gap-1 pl-3 pr-2 py-1 rounded-full bg-white/85 border border-[var(--cb-line,rgba(20,32,42,0.1))] text-[var(--cb-text,#14202a)]"
         >
-          <button type="button" onClick={() => onOpen(view)} className="hover:text-[#111827]">
+          <button type="button" onClick={() => onOpen(view)} className="hover:opacity-75">
             {view.name}
           </button>
           {canEdit && (
@@ -75,7 +75,7 @@ export function SavedViews({
               disabled={save.isPending}
               onClick={() => save.mutate(views.filter((v) => v.id !== view.id))}
               aria-label={`Remove view ${view.name}`}
-              className="text-[#9CA3AF] hover:text-[#111827]"
+              className="text-[var(--cb-faint,#64748b)] hover:text-[var(--cb-text,#14202a)]"
             >
               <X className="h-3 w-3" />
             </button>
@@ -87,7 +87,7 @@ export function SavedViews({
           <button
             type="button"
             onClick={() => setName('')}
-            className="px-2.5 py-1 rounded-full border border-dashed border-[#CBD5E1] text-[#4B5563] hover:text-[#111827]"
+            className="px-3 py-1 rounded-full border border-dashed border-[var(--cb-line-2,rgba(20,32,42,0.22))] text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]"
           >
             Save these filters
           </button>
@@ -107,16 +107,16 @@ export function SavedViews({
               onChange={(e) => setName(e.target.value)}
               placeholder="Name this view"
               aria-label="Name this view"
-              className="h-7 px-2 rounded-md border border-[#E5E7EB] bg-white text-xs"
+              className="h-7 px-3 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/90 text-xs text-[var(--cb-text,#14202a)]"
             />
             <button
               type="submit"
               disabled={save.isPending || !name.trim()}
-              className="font-semibold text-[#059669] disabled:opacity-50"
+              className="font-semibold text-[var(--cb-primary-ink,#1d5578)] disabled:opacity-50"
             >
               Save
             </button>
-            <button type="button" onClick={() => setName(null)} className="text-[#6B7280]">
+            <button type="button" onClick={() => setName(null)} className="text-[var(--cb-muted,#4c5a65)]">
               Cancel
             </button>
           </form>
