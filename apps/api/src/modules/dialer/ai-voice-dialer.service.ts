@@ -27,9 +27,11 @@ export function getVoiceProviderCatalog(): {
   llm: VoiceProviderOption[];
   tts: VoiceProviderOption[];
   dograhConfigured: boolean;
+  dograhUiUrl: string;
 } {
   return {
     dograhConfigured: Boolean(process.env.DOGRAH_API_KEY),
+    dograhUiUrl: (process.env.DOGRAH_UI_URL || 'http://localhost:3010').replace(/\/+$/, ''),
     stt: [
       {
         id: 'faster-whisper',
@@ -279,6 +281,109 @@ export async function refundReservedAiCallCredits(params: {
   });
 }
 
+const ACTIVE_CALL_STATUSES = [
+  'QUEUED',
+  'VALIDATING',
+  'RESERVED',
+  'INITIATING',
+  'RINGING',
+  'ANSWERED',
+  'IN_PROGRESS',
+  'ON_HOLD',
+] as const;
+
+/**
+ * Checks Dograh OSS for the live status of an AI_VOICE CallSession whose
+ * providerCallId has the form `dograh:<workflowId>:<runId>`.
+ * If Dograh reports `is_completed`, transitions the Neqtra CallSession &
+ * VoiceAgentExecution to COMPLETED so stale sessions never block new calls.
+ * Returns `true` if the session was closed/reconciled.
+ */
+export async function reconcileActiveDograhCallSession(session: {
+  id: string;
+  organizationId: string;
+  workspaceId: string;
+  mode: string;
+  providerCallId: string | null;
+  startedAt: Date;
+}): Promise<boolean> {
+  if (session.mode !== 'AI_VOICE' || !session.providerCallId?.startsWith('dograh:')) {
+    return false;
+  }
+  const parts = session.providerCallId.split(':');
+  const workflowId = Number(parts[1]);
+  const runId = Number(parts[2]);
+  if (!Number.isFinite(workflowId) || !Number.isFinite(runId)) return false;
+
+  try {
+    const run = await dograhAdapter.getWorkflowRun(workflowId, runId);
+    if (!run.is_completed) return false;
+
+    const now = new Date();
+    const durationSec = Math.max(0, Math.round((now.getTime() - session.startedAt.getTime()) / 1000));
+
+    await prisma.$transaction([
+      prisma.callSession.update({
+        where: { id: session.id },
+        data: {
+          status: 'COMPLETED',
+          endedAt: now,
+          durationSec,
+        },
+      }),
+      prisma.voiceAgentExecution.updateMany({
+        where: { callSessionId: session.id },
+        data: {
+          status: 'COMPLETED',
+        },
+      }),
+    ]);
+
+    realtimeBus.emit(session.organizationId, 'dialer.call.updated', {
+      callSessionId: session.id,
+      workspaceId: session.workspaceId,
+      status: 'COMPLETED',
+      mode: 'AI_VOICE',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Best-effort reconciliation of all active Dograh AI_VOICE sessions in a workspace.
+ * Safe to invoke before rendering Call Logs; never throws if Dograh is unreachable.
+ */
+export async function syncActiveDograhCallsForWorkspace(
+  organizationId: string,
+  workspaceId: string
+): Promise<number> {
+  const active = await prisma.callSession.findMany({
+    where: {
+      organizationId,
+      workspaceId,
+      mode: 'AI_VOICE',
+      status: { in: [...ACTIVE_CALL_STATUSES] },
+      providerCallId: { startsWith: 'dograh:' },
+    },
+    select: {
+      id: true,
+      organizationId: true,
+      workspaceId: true,
+      mode: true,
+      providerCallId: true,
+      startedAt: true,
+    },
+    take: 10,
+    orderBy: { createdAt: 'desc' },
+  });
+
+  if (active.length === 0) return 0;
+  const results = await Promise.all(active.map((s) => reconcileActiveDograhCallSession(s)));
+  return results.filter(Boolean).length;
+}
+
 /**
  * Initiates an authorized AI voice call through self-hosted Dograh AI v1.55.0.
  * Never fabricates calls: if Dograh API key, workflow, or telephony config is missing,
@@ -374,17 +479,20 @@ export async function initiateAiVoiceCall(params: {
     }
   }
 
-  // 6. Prevent duplicate concurrent call
+  // 6. Prevent duplicate concurrent call (first reconcile against Dograh in case the prior run already ended)
   const dup = await prisma.callSession.findFirst({
     where: {
       organizationId: params.organizationId,
       workspaceId: params.workspaceId,
       toNumber: toE164,
-      status: { in: ['QUEUED', 'VALIDATING', 'RESERVED', 'INITIATING', 'RINGING', 'ANSWERED', 'IN_PROGRESS', 'ON_HOLD'] },
+      status: { in: [...ACTIVE_CALL_STATUSES] },
     },
   });
   if (dup) {
-    throw new ConflictError(`An active call to ${toE164} is already in progress.`);
+    const reconciled = await reconcileActiveDograhCallSession(dup);
+    if (!reconciled) {
+      throw new ConflictError(`An active call to ${toE164} is already in progress.`);
+    }
   }
 
   // 7. Create CallSession & reserve credits atomically before calling Dograh

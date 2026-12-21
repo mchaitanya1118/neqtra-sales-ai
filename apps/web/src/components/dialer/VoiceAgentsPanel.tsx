@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bot, CheckCircle2, Plus, Power, Trash2 } from 'lucide-react';
+import { Bot, CheckCircle2, ExternalLink, Mic, Plus, Power, Trash2 } from 'lucide-react';
 import { api, ApiClientError } from '../../lib/api';
 import { useToastStore } from '../../store/toast';
 import { Badge, Card, EmptyState, Skeleton } from '../ui/Primitives';
@@ -25,6 +25,7 @@ export interface VoiceAgentRow {
 
 interface VoiceProvidersDTO {
   dograhConfigured: boolean;
+  dograhUiUrl?: string;
   dograhHealth: {
     connected: boolean;
     version: string | null;
@@ -200,6 +201,20 @@ export function VoiceAgentsPanel({ workspaceId }: { workspaceId: string | null }
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {agent.dograhWorkflowId && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="h-7 px-2.5 text-emerald-700 border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80"
+                    title={`Open Dograh #${agent.dograhWorkflowId} live browser WebRTC test`}
+                    onClick={() => {
+                      const base = (providers?.dograhUiUrl || 'http://localhost:3010').replace(/\/+$/, '');
+                      window.open(`${base}/workflow/${agent.dograhWorkflowId}`, '_blank', 'noopener,noreferrer');
+                    }}
+                  >
+                    <Mic className="h-3 w-3" /> Test in Browser <ExternalLink className="h-2.5 w-2.5 opacity-70" />
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"

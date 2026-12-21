@@ -24,10 +24,12 @@ export function Card({
 export function Badge({
   variant = 'neutral',
   className,
+  title,
   children,
 }: {
   variant?: 'neutral' | 'success' | 'warning' | 'danger' | 'brand';
   className?: string;
+  title?: string;
   children: React.ReactNode;
 }) {
   const styles = {
@@ -41,6 +43,7 @@ export function Badge({
   };
   return (
     <span
+      title={title}
       className={cn(
         'inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full border',
         styles[variant],

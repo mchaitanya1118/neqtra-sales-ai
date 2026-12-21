@@ -1472,7 +1472,99 @@ aiRouter.get(
         orderBy: { createdAt: 'desc' },
         take: 50,
       });
-      res.json({ success: true, data: approvals });
+
+      const conversationIds = [...new Set(approvals.map((a) => a.conversationId))];
+      const [drafts, executions] = conversationIds.length
+        ? await Promise.all([
+            prisma.aIReplyDraft.findMany({
+              where: {
+                organizationId: req.tenant!.organizationId,
+                conversationId: { in: conversationIds },
+              },
+              orderBy: { createdAt: 'desc' },
+              select: { conversationId: true, citations: true, tone: true, createdAt: true },
+            }),
+            prisma.agentExecution.findMany({
+              where: {
+                organizationId: req.tenant!.organizationId,
+                conversationId: { in: conversationIds },
+              },
+              orderBy: { createdAt: 'desc' },
+              select: {
+                conversationId: true,
+                modelKey: true,
+                latencyMs: true,
+                structuredOutput: true,
+                createdAt: true,
+              },
+            }),
+          ])
+        : [[], []];
+
+      const latestDraftByConv = new Map<string, (typeof drafts)[number]>();
+      for (const d of drafts) {
+        if (d.conversationId && !latestDraftByConv.has(d.conversationId)) {
+          latestDraftByConv.set(d.conversationId, d);
+        }
+      }
+      const latestExecByConv = new Map<string, (typeof executions)[number]>();
+      for (const e of executions) {
+        if (e.conversationId && !latestExecByConv.has(e.conversationId)) {
+          latestExecByConv.set(e.conversationId, e);
+        }
+      }
+
+      const enriched = approvals.map((ap) => {
+        const draft = latestDraftByConv.get(ap.conversationId);
+        const exec = latestExecByConv.get(ap.conversationId);
+        const out = (exec?.structuredOutput ?? null) as {
+          classification?: {
+            intent?: string;
+            sentiment?: string;
+            priority?: string;
+            confidence?: number;
+            summary?: string;
+          };
+          safety?: { flags?: string[]; safeToAutoSend?: boolean };
+        } | null;
+        const rawCitations = Array.isArray(draft?.citations)
+          ? (draft.citations as Array<{ documentTitle?: string; content?: string; score?: number }>)
+          : [];
+        const citations = rawCitations
+          .filter((c) => Boolean(c?.documentTitle || c?.content))
+          .slice(0, 4)
+          .map((c) => ({
+            documentTitle: c.documentTitle ?? 'Knowledge Base',
+            excerpt: (c.content ?? '').slice(0, 180),
+            score: typeof c.score === 'number' ? c.score : null,
+          }));
+
+        return {
+          ...ap,
+          explainability:
+            out?.classification || out?.safety || citations.length > 0 || exec?.modelKey
+              ? {
+                  intent: out?.classification?.intent ?? null,
+                  sentiment: out?.classification?.sentiment ?? null,
+                  priority: out?.classification?.priority ?? null,
+                  confidence:
+                    typeof out?.classification?.confidence === 'number'
+                      ? out.classification.confidence
+                      : null,
+                  summary: out?.classification?.summary ?? null,
+                  safetyFlags: Array.isArray(out?.safety?.flags) ? out.safety.flags : [],
+                  safeToAutoSend:
+                    typeof out?.safety?.safeToAutoSend === 'boolean'
+                      ? out.safety.safeToAutoSend
+                      : null,
+                  modelKey: exec?.modelKey ?? null,
+                  citations,
+                }
+              : null,
+        };
+      });
+
+      res.json({ success: true, data: enriched });
     } catch (err) {
       next(err);
     }

@@ -118,17 +118,17 @@ export function MeetingsPage() {
         <Skeleton className="h-20 w-full" />
       )}
 
-      <nav className="flex gap-1 overflow-x-auto border-b border-[#E5E7EB]" aria-label="Bookings">
+      <nav className="flex items-center gap-1.5 overflow-x-auto pb-1" aria-label="Bookings">
         {TABS.map(([id, label]) => (
           <button
             key={id}
             type="button"
             aria-current={tab === id ? 'page' : undefined}
             onClick={() => setSearchParams(id === 'meetings' ? {} : { tab: id }, { replace: true })}
-            className={`px-3 py-2 text-sm font-medium whitespace-nowrap border-b-2 ${
+            className={`px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-all ${
               tab === id
-                ? 'border-[#111827] text-[#111827]'
-                : 'border-transparent text-[#6B7280] hover:text-[#111827]'
+                ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                : 'bg-white/75 text-[var(--cb-muted,#4c5a65)] border border-[var(--cb-line,rgba(20,32,42,0.09))] hover:bg-white hover:text-[var(--cb-text,#14202a)]'
             }`}
           >
             {label}
@@ -142,15 +142,17 @@ export function MeetingsPage() {
       {settings.data && tab === 'agent' && <AgentPanel settings={settings.data} />}
       {tab === 'meetings' && (
         <Card className="p-5 space-y-4">
-          <div className="flex gap-1">
+          <div className="inline-flex items-center gap-1 rounded-full bg-[var(--cb-well,rgba(20,32,42,0.06))] p-1">
             {(['upcoming', 'past'] as const).map((v) => (
               <button
                 key={v}
                 type="button"
                 aria-pressed={view === v}
                 onClick={() => setView(v)}
-                className={`h-8 px-3 rounded-md text-xs font-medium ${
-                  view === v ? 'bg-[#F1F3F6] text-[#111827]' : 'text-[#6B7280]'
+                className={`h-7 px-3 rounded-full text-xs font-semibold transition-all ${
+                  view === v
+                    ? 'bg-white text-[var(--cb-text,#14202a)] shadow-sm'
+                    : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
                 }`}
               >
                 {v === 'upcoming' ? `Upcoming (${upcoming.length})` : 'Past and cancelled'}

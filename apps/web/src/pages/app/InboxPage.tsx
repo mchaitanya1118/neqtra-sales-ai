@@ -48,6 +48,7 @@ import {
   Linkedin,
   Mails,
   RotateCcw,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { api, ApiClientError } from '../../lib/api';
@@ -56,6 +57,7 @@ import { useToastStore } from '../../store/toast';
 import { proposalTime, type MeetingProposal } from '../../lib/bookings';
 import { BookMeetingDialog } from '../../components/bookings/BookMeetingDialog';
 import { SavedViews } from '../../components/inbox/SavedViews';
+import { SlashSnippetsMenu } from '../../components/inbox/SlashSnippetsMenu';
 import { LiveStatus, useMailboxes } from '../../components/inbox/LiveStatus';
 import { Button } from '../../components/ui/Button';
 import { ToggleSwitchGlass } from '../../components/ui/toggle-switch-glass';
@@ -280,6 +282,8 @@ export function InboxPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [composerMode, setComposerMode] = useState<'reply' | 'note' | 'inbound'>('reply');
   const [draftText, setDraftText] = useState('');
+  const [snippetsOpen, setSnippetsOpen] = useState(false);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
 
   // New conversation modal
   const [newConvOpen, setNewConvOpen] = useState(false);
@@ -429,6 +433,118 @@ export function InboxPage() {
     queryFn: () =>
       api.get<{ members: Array<{ user: { id: string; fullName: string; email: string } }> }>('/team'),
     enabled: Boolean(activeOrgId),
+  });
+
+  const [stalledOpen, setStalledOpen] = useState(false);
+  const [bumpingId, setBumpingId] = useState<string | null>(null);
+  const [slaOpen, setSlaOpen] = useState(false);
+  const [escalatingId, setEscalatingId] = useState<string | null>(null);
+
+  const slaQuery = useQuery({
+    queryKey: ['conversations-sla-alerts', activeOrgId, activeWorkspaceId],
+    queryFn: () =>
+      api.get<{
+        slaMinutes: number;
+        criticalCount: number;
+        breachedCount: number;
+        warningCount: number;
+        totalAlerts: number;
+        items: Array<{
+          conversationId: string;
+          subject: string | null;
+          channel: string;
+          priority: string;
+          intent: string | null;
+          leadScore: number | null;
+          waitingMinutes: number;
+          severity: 'CRITICAL' | 'BREACHED' | 'WARNING';
+          snippet: string;
+          contact: {
+            id: string;
+            firstName: string;
+            lastName: string | null;
+            email: string;
+            company: string | null;
+          };
+        }>;
+      }>('/conversations/sla-alerts?minutes=15'),
+    enabled: Boolean(activeOrgId && activeWorkspaceId),
+    refetchInterval: 60_000,
+    staleTime: 30_000,
+  });
+  const slaItems = slaQuery.data?.items ?? [];
+  const slaUrgentCount = (slaQuery.data?.criticalCount ?? 0) + (slaQuery.data?.breachedCount ?? 0);
+
+  const slaEscalateMutation = useMutation({
+    mutationFn: (conversationId: string) => {
+      setEscalatingId(conversationId);
+      return api.post(`/conversations/${conversationId}/sla-escalate`, {});
+    },
+    onSuccess: () => {
+      setEscalatingId(null);
+      pushToast({ title: 'Lead escalated to URGENT and team notified', variant: 'success' });
+      queryClient.invalidateQueries({ queryKey: ['conversations-sla-alerts'] });
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+    },
+    onError: (err) => {
+      setEscalatingId(null);
+      pushToast({
+        title: 'Escalation failed',
+        description: err instanceof Error ? err.message : 'Unable to escalate thread',
+        variant: 'error',
+      });
+    },
+  });
+  const stalledQuery = useQuery({
+    queryKey: ['conversations-stalled', activeOrgId, activeWorkspaceId],
+    queryFn: () =>
+      api.get<{
+        daysThreshold: number;
+        count: number;
+        items: Array<{
+          id: string;
+          subject: string | null;
+          channel: string;
+          daysSinceOutbound: number;
+          lastOutboundSnippet: string;
+          contact: {
+            id: string;
+            firstName: string;
+            lastName: string | null;
+            email: string;
+            company: string | null;
+          };
+        }>;
+      }>('/conversations/stalled?days=3'),
+    enabled: Boolean(activeOrgId && activeWorkspaceId),
+    staleTime: 60_000,
+  });
+  const stalledItems = stalledQuery.data?.items ?? [];
+
+  const smartBumpMutation = useMutation({
+    mutationFn: (conversationId: string) => {
+      setBumpingId(conversationId);
+      return api.post<{ conversationId: string; approvalId: string; draft: string }>(
+        `/conversations/${conversationId}/smart-bump`,
+        {}
+      );
+    },
+    onSuccess: (res) => {
+      setBumpingId(null);
+      pushToast({ title: 'Smart Bump draft queued in Pending Approvals', variant: 'success' });
+      queryClient.invalidateQueries({ queryKey: ['conversations-stalled'] });
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      queryClient.invalidateQueries({ queryKey: ['inbox-folders'] });
+      queryClient.invalidateQueries({ queryKey: ['conversation', res.conversationId] });
+    },
+    onError: (err) => {
+      setBumpingId(null);
+      pushToast({
+        title: 'Smart Bump failed',
+        description: err instanceof Error ? err.message : 'Failed to generate Smart Bump',
+        variant: 'error',
+      });
+    },
   });
 
   const contactsQuery = useQuery({
@@ -834,6 +950,74 @@ export function InboxPage() {
   const detail = detailQuery.data;
   const teamMembers = teamQuery.data?.members ?? [];
 
+  // Power-user keyboard triage (j/k navigate, r reply, g AI draft, e archive, ? help, Esc close)
+  useEffect(() => {
+    const onTriageKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        if (e.key === 'Escape') {
+          setSnippetsOpen(false);
+          (document.activeElement as HTMLElement)?.blur();
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShortcutsOpen(false);
+        setSnippetsOpen(false);
+        setAutoReplyOpen(false);
+        setNewConvOpen(false);
+        return;
+      }
+      if (e.key === '?') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if ((e.key === 'j' || e.key === 'k') && conversations.length > 0) {
+        e.preventDefault();
+        const idx = conversations.findIndex((c) => c.id === activeConversationId);
+        const nextIdx =
+          e.key === 'j'
+            ? idx < 0
+              ? 0
+              : Math.min(conversations.length - 1, idx + 1)
+            : idx <= 0
+              ? 0
+              : idx - 1;
+        const target = conversations[nextIdx];
+        if (target) openConversation(target);
+        return;
+      }
+      if (e.key === 'r' && detail) {
+        e.preventDefault();
+        setComposerMode('reply');
+        composerRef.current?.focus();
+        return;
+      }
+      if (e.key === 'g' && detail && !generateAiReplyMutation.isPending) {
+        e.preventDefault();
+        generateAiReplyMutation.mutate();
+        return;
+      }
+      if (e.key === 'e' && detail && !updateConvMutation.isPending) {
+        e.preventDefault();
+        updateConvMutation.mutate({
+          status: detail.status === 'ARCHIVED' ? 'OPEN' : 'ARCHIVED',
+        });
+      }
+    };
+    window.addEventListener('keydown', onTriageKey);
+    return () => window.removeEventListener('keydown', onTriageKey);
+  }, [
+    conversations,
+    activeConversationId,
+    detail,
+    openConversation,
+    generateAiReplyMutation,
+    updateConvMutation,
+  ]);
+
   return (
     <div className="h-full flex bg-transparent overflow-hidden">
       {/* ==================== LEFT INBOX FOLDER RAIL ==================== */}
@@ -1193,6 +1377,46 @@ export function InboxPage() {
                 </select>
                 <ChevronDown className="h-3.5 w-3.5 text-[var(--cb-muted,#4c5a65)] pointer-events-none absolute right-2.5" />
               </div>
+
+              {stalledItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStalledOpen((v) => !v);
+                    setSlaOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    stalledOpen
+                      ? 'border-amber-400 bg-amber-100 text-amber-900'
+                      : 'border-amber-200 bg-amber-50/90 text-amber-800 hover:bg-amber-100/80'
+                  }`}
+                  title="Outbound threads with no reply for 3+ days"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+                  <span>Ghosted ({stalledItems.length})</span>
+                </button>
+              )}
+
+              {slaItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlaOpen((v) => !v);
+                    setStalledOpen(false);
+                  }}
+                  className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    slaOpen
+                      ? 'border-rose-400 bg-rose-100 text-rose-900'
+                      : slaUrgentCount > 0
+                        ? 'border-rose-200 bg-rose-50/95 text-rose-800 hover:bg-rose-100/80'
+                        : 'border-orange-200 bg-orange-50/90 text-orange-800 hover:bg-orange-100/80'
+                  }`}
+                  title="Speed-to-Lead SLA: inbound leads waiting past the 15-minute response target"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
+                  <span>SLA Alerts ({slaItems.length})</span>
+                </button>
+              )}
             </div>
 
             {/* New Thread Action */}
@@ -1208,6 +1432,147 @@ export function InboxPage() {
         </div>
 
         {/* How the search was understood; each part can be removed */}
+        {stalledOpen && stalledItems.length > 0 && (
+          <div className={`px-4 py-3 border-b border-amber-200/80 bg-amber-50/60 space-y-2 ${hiddenWhileReading}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
+                <Sparkles className="h-3.5 w-3.5 text-amber-600" />
+                <span>Ghosted Leads — No reply for 3+ days</span>
+                <span className="text-[11px] font-normal text-amber-800">
+                  Generate a contextual AI Smart Bump into Pending Approvals
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStalledOpen(false)}
+                aria-label="Close ghosted leads panel"
+                className="text-amber-700 hover:text-amber-950 p-1 rounded"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
+              {stalledItems.map((item) => {
+                const name = `${item.contact.firstName} ${item.contact.lastName ?? ''}`.trim() || item.contact.email;
+                const isBumping = smartBumpMutation.isPending && bumpingId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-white/95 px-3 py-2 shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(item.id);
+                        setStalledOpen(false);
+                      }}
+                      className="min-w-0 text-left flex-1"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-semibold text-gray-900 truncate">{name}</span>
+                        <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                          {item.daysSinceOutbound}d silent
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                        {item.subject || item.contact.company || item.lastOutboundSnippet || item.contact.email}
+                      </p>
+                    </button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={smartBumpMutation.isPending}
+                      onClick={() => smartBumpMutation.mutate(item.id)}
+                      className="shrink-0 h-7 px-2.5 text-[11px]"
+                    >
+                      <Sparkles className="h-3 w-3 mr-1 text-amber-600" />
+                      {isBumping ? 'Drafting…' : 'Smart Bump'}
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {slaOpen && slaItems.length > 0 && (
+          <div className={`px-4 py-3 border-b border-rose-200/80 bg-rose-50/60 space-y-2 ${hiddenWhileReading}`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-rose-950">
+                <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />
+                <span>Speed-to-Lead SLA Tracker (15m target)</span>
+                <span className="text-[11px] font-normal text-rose-800">
+                  {slaQuery.data?.criticalCount ?? 0} hot critical · {slaQuery.data?.breachedCount ?? 0} breached · {slaQuery.data?.warningCount ?? 0} approaching
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSlaOpen(false)}
+                aria-label="Close SLA alerts panel"
+                className="text-rose-700 hover:text-rose-950 p-1 rounded"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
+              {slaItems.map((item) => {
+                const name = `${item.contact.firstName} ${item.contact.lastName ?? ''}`.trim() || item.contact.email;
+                const waitLabel =
+                  item.waitingMinutes >= 60
+                    ? `${Math.floor(item.waitingMinutes / 60)}h ${item.waitingMinutes % 60}m waiting`
+                    : `${item.waitingMinutes}m waiting`;
+                const isEscalating = slaEscalateMutation.isPending && escalatingId === item.conversationId;
+                return (
+                  <div
+                    key={item.conversationId}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-rose-200/90 bg-white/95 px-3 py-2 shadow-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(item.conversationId);
+                        setSlaOpen(false);
+                      }}
+                      className="min-w-0 text-left flex-1"
+                    >
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-semibold text-gray-900 truncate">{name}</span>
+                        <span
+                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                            item.severity === 'CRITICAL'
+                              ? 'bg-rose-600 text-white'
+                              : item.severity === 'BREACHED'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-orange-100 text-orange-800'
+                          }`}
+                        >
+                          {waitLabel}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-500 truncate mt-0.5">
+                        {item.subject || item.snippet || item.contact.email}
+                      </p>
+                    </button>
+                    {item.priority === 'URGENT' ? (
+                      <Badge variant="danger">URGENT</Badge>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={slaEscalateMutation.isPending}
+                        onClick={() => slaEscalateMutation.mutate(item.conversationId)}
+                        className="shrink-0 h-7 px-2.5 text-[11px]"
+                      >
+                        {isEscalating ? 'Escalating…' : 'Escalate'}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {searchTerms.length > 0 && (
           <div className="px-4 py-2 border-b border-[#EFEFF2] flex flex-wrap items-center gap-1.5 text-xs">
             {searchTerms.map((term, i) => (
@@ -1989,16 +2354,44 @@ export function InboxPage() {
                           ))}
                         </div>
 
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          loading={generateAiReplyMutation.isPending}
-                          onClick={() => generateAiReplyMutation.mutate()}
-                          className="h-7 sm:h-8 px-3 text-[11px] sm:text-xs rounded-full bg-[#ECFDF5] border-[#A7F3D0] text-[#047857] hover:bg-[#D1FAE5]"
-                        >
-                          <Bot className="h-3.5 w-3.5 text-[#059669]" /> Draft AI Reply
-                        </Button>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSnippetsOpen((v) => !v)}
+                            className="inline-flex items-center gap-1 h-7 sm:h-8 px-2.5 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/80 hover:bg-white text-[11px] font-semibold text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] transition-colors"
+                            title="Insert quick snippet (or type /)"
+                          >
+                            <span className="font-mono text-[10px] opacity-75">/</span> Snippets
+                          </button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            loading={generateAiReplyMutation.isPending}
+                            onClick={() => generateAiReplyMutation.mutate()}
+                            className="h-7 sm:h-8 px-3 text-[11px] sm:text-xs rounded-full bg-[#ECFDF5] border-[#A7F3D0] text-[#047857] hover:bg-[#D1FAE5]"
+                          >
+                            <Bot className="h-3.5 w-3.5 text-[#059669]" /> Draft AI Reply
+                          </Button>
+                        </div>
                       </div>
+
+                      {(snippetsOpen || /^\/[a-z0-9-_]*$/i.test(draftText.trim())) && (
+                        <SlashSnippetsMenu
+                          workspaceKey={activeWorkspaceId || activeOrgId || 'default'}
+                          query={
+                            draftText.trim().startsWith('/')
+                              ? draftText.trim().slice(1)
+                              : ''
+                          }
+                          contact={detail.contact}
+                          onSelect={(resolved) => {
+                            setDraftText(resolved);
+                            setSnippetsOpen(false);
+                            composerRef.current?.focus();
+                          }}
+                          onClose={() => setSnippetsOpen(false)}
+                        />
+                      )}
 
                       {draftBooking && composerMode === 'reply' && (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
@@ -2018,6 +2411,7 @@ export function InboxPage() {
                       )}
                       <div className="flex items-end gap-2">
                         <textarea
+                          ref={composerRef}
                           rows={2}
                           value={draftText}
                           readOnly={Boolean(outgoing)}
@@ -2027,7 +2421,7 @@ export function InboxPage() {
                               ? 'Add an internal note visible only to your team...'
                               : composerMode === 'inbound'
                                 ? 'Paste or log an inbound customer message...'
-                                : 'Write your reply...'
+                                : 'Write your reply... (type / for quick snippets)'
                           }
                           className="flex-1 rounded-2xl border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/85 focus:bg-white px-3.5 py-2 text-xs text-[var(--cb-text,#14202a)] placeholder:text-[var(--cb-faint,#64748b)] focus:outline-none resize-none transition-all"
                         />
@@ -2271,18 +2665,23 @@ export function InboxPage() {
               </button>
             </div>
             <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[#4B5563]">Focus search</span>
-                <kbd className="px-2 py-0.5 rounded border border-[#E5E7EB] font-mono">/</kbd>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#4B5563]">Command palette</span>
-                <kbd className="px-2 py-0.5 rounded border border-[#E5E7EB] font-mono">⌘K</kbd>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#4B5563]">Close popovers</span>
-                <kbd className="px-2 py-0.5 rounded border border-[#E5E7EB] font-mono">Esc</kbd>
-              </div>
+              {[
+                ['Focus search', '/'],
+                ['Next / previous thread', 'J / K'],
+                ['Focus reply composer', 'R'],
+                ['Draft AI reply', 'G'],
+                ['Archive / unarchive thread', 'E'],
+                ['Insert reply snippet', '/ in composer'],
+                ['Command palette', '⌘K'],
+                ['Close popovers', 'Esc'],
+              ].map(([label, key]) => (
+                <div key={label} className="flex items-center justify-between">
+                  <span className="text-[var(--cb-muted,#4c5a65)]">{label}</span>
+                  <kbd className="px-2 py-0.5 rounded-md border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-[var(--cb-well,rgba(20,32,42,0.04))] font-mono text-[11px] text-[var(--cb-text,#14202a)]">
+                    {key}
+                  </kbd>
+                </div>
+              ))}
             </div>
           </Card>
         </div>

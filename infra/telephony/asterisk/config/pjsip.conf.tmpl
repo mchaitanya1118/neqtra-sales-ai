@@ -30,10 +30,52 @@ type=transport
 protocol=wss
 bind=0.0.0.0
 
+[transport-udp-trunk]
+type=transport
+protocol=udp
+bind=0.0.0.0:5062
+local_net=10.0.0.0/8
+local_net=172.16.0.0/12
+local_net=192.168.0.0/16
+
+; ── Outbound SIP Trunk (Vobiz.ai — enabled when VOBIZ_TRUNK_HOST is set) ──────
+[vobiz-auth]
+type=auth
+auth_type=userpass
+username=${VOBIZ_TRUNK_USER}
+password=${VOBIZ_TRUNK_PASSWORD}
+
+[vobiz-aor]
+type=aor
+contact=sip:${VOBIZ_TRUNK_HOST}:5060
+
+[vobiz-trunk]
+type=endpoint
+transport=transport-udp-trunk
+context=neqtra-webrtc-outbound
+disallow=all
+allow=ulaw,alaw
+outbound_auth=vobiz-auth
+aors=vobiz-aor
+from_domain=${VOBIZ_TRUNK_HOST}
+from_user=${VOBIZ_CALLER_ID}
+send_pai=yes
+dtmf_mode=rfc4733
+direct_media=no
+rtp_symmetric=yes
+force_rport=yes
+rewrite_contact=yes
+
+[vobiz-identify]
+type=identify
+endpoint=vobiz-trunk
+match=${VOBIZ_TRUNK_HOST}
+
 ; ── WebRTC Endpoint Template (DTLS-SRTP + ICE + Opus/PCMU) ────────────────────
 [webrtc-endpoint](!)
 type=endpoint
 context=neqtra-webrtc-outbound
+from_domain=neqtra.local
 disallow=all
 allow=opus,ulaw,alaw
 webrtc=yes
@@ -54,12 +96,15 @@ direct_media=no
 type=aor
 max_contacts=2
 remove_existing=yes
-qualify_frequency=30
+; WebSocket tracks TCP liveness directly; OPTIONS qualify marks SIP.js browsers Unreachable
+qualify_frequency=0
 
-; ── Local Stage 2 Browser Softphone Test Endpoints (1001 & 1002) ──────────────
+; ── Local Stage 1 Browser Softphone Test Endpoints (1001 & 1002) ──────────────
+; Restricted to authenticated users; no anonymous guest endpoint is configured.
 [1001](webrtc-endpoint)
 auth=1001-auth
 aors=1001
+callerid="Neqtra Agent 1001" <1001>
 
 [1001-auth]
 type=auth
@@ -72,6 +117,7 @@ password=${SIP_TEST_1001_PASSWORD}
 [1002](webrtc-endpoint)
 auth=1002-auth
 aors=1002
+callerid="Neqtra Agent 1002" <1002>
 
 [1002-auth]
 type=auth

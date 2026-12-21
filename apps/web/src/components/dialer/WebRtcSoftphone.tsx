@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Invitation,
   Inviter,
@@ -63,6 +64,7 @@ function formatTimer(seconds: number): string {
 }
 
 export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: boolean }) {
+  const queryClient = useQueryClient();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [extension, setExtension] = useState<'1001' | '1002'>('1001');
   const [regStatus, setRegStatus] = useState<RegistrationStatus>('disconnected');
@@ -89,6 +91,12 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
   const sessionRef = useRef<Session | null>(null);
   const incomingRef = useRef<Invitation | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+  const activeCallRecordIdRef = useRef<string | null>(null);
+  const callAnsweredAtRef = useRef<number | null>(null);
+  const callFailureReasonRef = useRef<string | null>(null);
+  const intentionalDisconnectRef = useRef(false);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<number | null>(null);
 
   // Live call duration timer
   useEffect(() => {
@@ -98,6 +106,79 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
     }
     const id = window.setInterval(() => setElapsedSec((s) => s + 1), 1000);
     return () => window.clearInterval(id);
+  }, [callStatus]);
+
+  // Subtle Web Audio API ringtone while an incoming call is ringing
+  useEffect(() => {
+    if (callStatus !== 'ringing_in') return;
+    let ctx: AudioContext | null = null;
+    const playTone = () => {
+      try {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!ctx) ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(440, ctx.currentTime);
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.45);
+      } catch {
+        // browser autoplay policy may block audio before user gesture
+      }
+    };
+    playTone();
+    const id = window.setInterval(playTone, 1800);
+    return () => {
+      window.clearInterval(id);
+      if (ctx) void ctx.close().catch(() => {});
+    };
+  }, [callStatus]);
+
+  // Standard dual-tone outbound ringback (440 Hz + 480 Hz) while dialing/ringing
+  useEffect(() => {
+    if (callStatus !== 'calling') return;
+    let ctx: AudioContext | null = null;
+    const playRingback = () => {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!ctx) ctx = new AudioCtx();
+        if (ctx.state === 'suspended') void ctx.resume();
+        const now = ctx.currentTime;
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc1.type = 'sine';
+        osc2.type = 'sine';
+        osc1.frequency.setValueAtTime(440, now);
+        osc2.frequency.setValueAtTime(480, now);
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.06, now + 0.04);
+        gain.gain.setValueAtTime(0.06, now + 1.35);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.45);
+        osc1.connect(gain);
+        osc2.connect(gain);
+        gain.connect(ctx.destination);
+        osc1.start(now);
+        osc2.start(now);
+        osc1.stop(now + 1.46);
+        osc2.stop(now + 1.46);
+      } catch {
+        // ignore audio context errors
+      }
+    };
+    const startTimer = window.setTimeout(playRingback, 250);
+    const id = window.setInterval(playRingback, 3600);
+    return () => {
+      window.clearTimeout(startTimer);
+      window.clearInterval(id);
+      if (ctx) void ctx.close().catch(() => {});
+    };
   }, [callStatus]);
 
   const refreshAudioDevices = useCallback(async () => {
@@ -118,7 +199,9 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
   const requestMicrophone = useCallback(async (): Promise<boolean> => {
     if (!navigator.mediaDevices?.getUserMedia) {
       setMicPermission('denied');
-      setRegError('Browser microphone API is unavailable (requires HTTPS or localhost).');
+      setRegError(
+        'Microphone requires HTTPS on mobile/LAN (browsers block audio on plain http:// IP addresses). Open via HTTPS or test on desktop http://localhost:5173.'
+      );
       return false;
     }
     try {
@@ -161,16 +244,46 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
     [selectedOutputId]
   );
 
+  const finalizeCallRecord = useCallback(
+    (status: 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'BUSY' | 'NO_ANSWER') => {
+      const recordId = activeCallRecordIdRef.current;
+      if (!recordId) return;
+      activeCallRecordIdRef.current = null;
+      const answeredAt = callAnsweredAtRef.current;
+      const durationSec = answeredAt ? Math.max(1, Math.round((Date.now() - answeredAt) / 1000)) : 0;
+      const failureReason = callFailureReasonRef.current ?? undefined;
+      callAnsweredAtRef.current = null;
+      callFailureReasonRef.current = null;
+
+      void api
+        .patch(`/dialer/calls/${recordId}/webrtc-complete`, {
+          status,
+          durationSec,
+          answered: Boolean(answeredAt),
+          failureReason,
+        })
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: ['dialer-calls'] });
+        })
+        .catch(() => {});
+    },
+    [queryClient]
+  );
+
   const wireSessionLifecycle = useCallback(
     (session: Session, label: string) => {
       sessionRef.current = session;
       setRemoteLabel(label);
       session.stateChange.addListener((state) => {
         if (state === SessionState.Established) {
+          callAnsweredAtRef.current = Date.now();
           setCallStatus('connected');
           setMuted(false);
           attachRemoteMedia(session);
         } else if (state === SessionState.Terminated) {
+          const wasAnswered = Boolean(callAnsweredAtRef.current);
+          const hasFailure = Boolean(callFailureReasonRef.current);
+          finalizeCallRecord(hasFailure ? 'FAILED' : wasAnswered ? 'COMPLETED' : 'CANCELLED');
           sessionRef.current = null;
           incomingRef.current = null;
           setCallStatus('idle');
@@ -182,10 +295,16 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
         }
       });
     },
-    [attachRemoteMedia]
+    [attachRemoteMedia, finalizeCallRecord]
   );
 
   const disconnectSip = useCallback(async () => {
+    intentionalDisconnectRef.current = true;
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
     try {
       await registererRef.current?.unregister();
     } catch {
@@ -216,6 +335,7 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
     if (!hasMic) return;
 
     await disconnectSip();
+    intentionalDisconnectRef.current = false;
     setRegStatus('connecting');
 
     try {
@@ -253,24 +373,58 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
               invitation.remoteIdentity.uri.user ||
               'Incoming Call';
             setCallStatus('ringing_in');
+            setExpanded(true);
+            void invitation.progress().catch(() => {});
+            void api
+              .post<{ id: string }>('/dialer/calls/webrtc-log', {
+                direction: 'INBOUND',
+                fromNumber: invitation.remoteIdentity.uri.user || caller,
+                toNumber: extension,
+                extension,
+              })
+              .then((rec) => {
+                activeCallRecordIdRef.current = rec.id;
+              })
+              .catch(() => {});
             wireSessionLifecycle(invitation, caller);
           },
         },
       });
 
       ua.transport.onDisconnect = (err) => {
-        if (err) {
-          setRegStatus('error');
-          setRegError(`SIP WebSocket disconnected: ${err.message}`);
+        if (intentionalDisconnectRef.current) return;
+        setRegStatus('error');
+        setRegError(
+          err
+            ? `SIP WebSocket disconnected: ${err.message}`
+            : 'SIP WebSocket disconnected. Attempting to reconnect…'
+        );
+        if (reconnectAttemptsRef.current < 3) {
+          reconnectAttemptsRef.current += 1;
+          const delayMs = reconnectAttemptsRef.current * 2000;
+          reconnectTimerRef.current = window.setTimeout(() => {
+            if (intentionalDisconnectRef.current || !uaRef.current) return;
+            setRegStatus('connecting');
+            void uaRef.current
+              .reconnect()
+              .then(() => registererRef.current?.register())
+              .catch((reErr) => {
+                setRegStatus('error');
+                setRegError(
+                  reErr instanceof Error ? `Reconnect failed: ${reErr.message}` : 'Reconnect failed'
+                );
+              });
+          }, delayMs);
         }
       };
 
       const registerer = new Registerer(ua, { expires: 300 });
       registerer.stateChange.addListener((state) => {
         if (state === RegistererState.Registered) {
+          reconnectAttemptsRef.current = 0;
           setRegStatus('registered');
           setRegError(null);
-        } else if (state === RegistererState.Unregistered) {
+        } else if (state === RegistererState.Unregistered && !intentionalDisconnectRef.current) {
           setRegStatus('disconnected');
         }
       });
@@ -279,7 +433,16 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
       registererRef.current = registerer;
 
       await ua.start();
-      await registerer.register();
+      await registerer.register({
+        requestDelegate: {
+          onReject: (response) => {
+            const code = response.message.statusCode;
+            const reason = response.message.reasonPhrase || 'Registration rejected';
+            setRegStatus('error');
+            setRegError(`SIP registration failed (${code} ${reason}).`);
+          },
+        },
+      });
     } catch (err) {
       setRegStatus('error');
       setRegError(
@@ -304,14 +467,43 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
     }
 
     setRegError(null);
+    callFailureReasonRef.current = null;
     setCallStatus('calling');
+    void api
+      .post<{ id: string }>('/dialer/calls/webrtc-log', {
+        direction: 'OUTBOUND',
+        fromNumber: extension,
+        toNumber: rawTarget,
+        extension,
+      })
+      .then((rec) => {
+        activeCallRecordIdRef.current = rec.id;
+      })
+      .catch(() => {});
+
     const inviter = new Inviter(uaRef.current, targetUri);
     wireSessionLifecycle(inviter, rawTarget);
     try {
-      await inviter.invite();
+      await inviter.invite({
+        requestDelegate: {
+          onProgress: (response) => {
+            if (response.message.statusCode === 183) {
+              attachRemoteMedia(inviter);
+            }
+          },
+          onReject: (response) => {
+            const code = response.message.statusCode;
+            const reason = response.message.reasonPhrase || 'Call rejected';
+            callFailureReasonRef.current = `SIP ${code} ${reason}`;
+            setRegError(`Call failed (${code} ${reason}).`);
+          },
+        },
+      });
     } catch (err) {
+      callFailureReasonRef.current = err instanceof Error ? err.message : 'Call origination failed';
+      finalizeCallRecord('FAILED');
       setCallStatus('idle');
-      setRegError(err instanceof Error ? err.message : 'Call origination failed');
+      setRegError(callFailureReasonRef.current);
     }
   };
 
@@ -428,13 +620,13 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 w-full sm:w-auto justify-between sm:justify-end shrink-0">
           <select
             aria-label="Local SIP Extension"
             value={extension}
             disabled={regStatus === 'registered' || regStatus === 'connecting'}
             onChange={(e) => setExtension(e.target.value as '1001' | '1002')}
-            className="h-8 px-2 rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] text-[11px] font-mono font-medium text-[#374151]"
+            className="h-8 px-3 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/90 text-xs font-mono font-semibold text-[var(--cb-text,#14202a)]"
           >
             <option value="1001">1001</option>
             <option value="1002">1002</option>
@@ -463,10 +655,10 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-[11px] font-medium transition-colors ${
+            className={`inline-flex items-center gap-1 h-8 px-3 rounded-full border text-xs font-semibold transition-colors ${
               expanded
-                ? 'border-[#111827] bg-[#111827] text-white'
-                : 'border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F8FAFC]'
+                ? 'border-transparent bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)]'
+                : 'border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/90 text-[var(--cb-text,#14202a)] hover:bg-white'
             }`}
           >
             <Phone className="h-3 w-3" />
@@ -482,29 +674,55 @@ export function WebRtcSoftphone({ defaultExpanded = true }: { defaultExpanded?: 
         </div>
       )}
 
-      {/* Incoming Call Banner */}
+      {/* Incoming Call Banner (inline + floating so it is never missed when scrolled) */}
       {callStatus === 'ringing_in' && (
-        <div className="mx-4 mb-3 rounded-xl border border-emerald-300 bg-emerald-50 p-3 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
-            <PhoneIncoming className="h-4 w-4 text-emerald-700 animate-bounce" />
-            <div>
-              <p className="text-xs font-semibold text-emerald-950">Incoming · {remoteLabel}</p>
-              <p className="text-[11px] text-emerald-800">WebRTC audio ready</p>
+        <>
+          <div className="mx-4 mb-3 rounded-xl border border-emerald-300 bg-emerald-50 p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              <PhoneIncoming className="h-4 w-4 text-emerald-700 animate-bounce" />
+              <div>
+                <p className="text-xs font-semibold text-emerald-950">Incoming · {remoteLabel}</p>
+                <p className="text-[11px] text-emerald-800">WebRTC audio ready</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                onClick={() => void answerIncoming()}
+                className="h-8 bg-[#059669] hover:bg-[#047857] text-white border-0"
+              >
+                <Phone className="h-3.5 w-3.5" /> Answer
+              </Button>
+              <Button size="sm" variant="danger" className="h-8" onClick={() => void hangupCall()}>
+                <PhoneOff className="h-3.5 w-3.5" /> Decline
+              </Button>
             </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <Button
-              size="sm"
-              onClick={() => void answerIncoming()}
-              className="h-8 bg-[#059669] hover:bg-[#047857] text-white border-0"
-            >
-              <Phone className="h-3.5 w-3.5" /> Answer
-            </Button>
-            <Button size="sm" variant="danger" className="h-8" onClick={() => void hangupCall()}>
-              <PhoneOff className="h-3.5 w-3.5" /> Decline
-            </Button>
+
+          <div className="fixed bottom-5 right-5 z-50 w-80 rounded-2xl border-2 border-emerald-400 bg-white shadow-2xl p-4 space-y-3">
+            <div className="flex items-center gap-2.5">
+              <span className="h-10 w-10 rounded-full bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                <PhoneIncoming className="h-5 w-5 animate-bounce" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-[#111827] truncate">Incoming Call ({extension})</p>
+                <p className="text-xs text-[#4B5563] truncate">From: {remoteLabel}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => void answerIncoming()}
+                className="flex-1 h-9 bg-[#059669] hover:bg-[#047857] text-white border-0"
+              >
+                <Phone className="h-4 w-4" /> Answer
+              </Button>
+              <Button size="sm" variant="danger" className="flex-1 h-9" onClick={() => void hangupCall()}>
+                <PhoneOff className="h-4 w-4" /> Decline
+              </Button>
+            </div>
           </div>
-        </div>
+        </>
       )}
 
       {/* Active Call Controls */}

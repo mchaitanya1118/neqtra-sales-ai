@@ -204,6 +204,72 @@ export class DograhAdapter {
     return res.json();
   }
 
+  async createWorkflowDefinition(input: {
+    name: string;
+    systemPrompt: string;
+    firstMessage?: string;
+    language?: string;
+  }): Promise<{ id: number; name: string }> {
+    const workflowDefinition = {
+      nodes: [
+        {
+          id: '1',
+          type: 'startCall',
+          position: { x: 100, y: 120 },
+          data: {
+            name: 'Start Call',
+            prompt: input.firstMessage || `Hello, this is ${input.name} calling on behalf of our team.`,
+            is_start: true,
+          },
+        },
+        {
+          id: '2',
+          type: 'agentNode',
+          position: { x: 420, y: 120 },
+          data: {
+            name: input.name,
+            prompt: input.systemPrompt,
+            language: input.language || 'en-US',
+          },
+        },
+        {
+          id: '3',
+          type: 'endCall',
+          position: { x: 740, y: 120 },
+          data: {
+            name: 'End Call',
+            prompt: 'Thank the prospect politely and end the call.',
+            is_end: true,
+          },
+        },
+      ],
+      edges: [
+        { id: 'e1-2', source: '1', target: '2', data: { label: 'Call answered' } },
+        { id: 'e2-3', source: '2', target: '3', data: { label: 'Conversation complete or opt-out' } },
+      ],
+    };
+
+    const res = await this.fetchImpl(`${this.config.baseUrl}/api/v1/workflow/create/definition`, {
+      method: 'POST',
+      headers: this.headers(true),
+      body: JSON.stringify({
+        name: input.name,
+        workflow_definition: workflowDefinition,
+      }),
+      signal: AbortSignal.timeout(this.config.timeoutMs ?? 8000),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new AppError(
+        res.status === 401 || res.status === 403 ? 422 : 502,
+        'DOGRAH_WORKFLOW_CREATE_ERROR',
+        `Dograh createWorkflowDefinition failed (${res.status}): ${text.slice(0, 200) || res.statusText}`
+      );
+    }
+    const created = (await res.json()) as { id: number; name?: string };
+    return { id: Number(created.id), name: created.name ?? input.name };
+  }
+
   async createWorkflowRun(
     workflowId: number,
     input: DograhCreateWorkflowRunInput

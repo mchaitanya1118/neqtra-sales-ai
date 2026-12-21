@@ -216,6 +216,57 @@ export function SmartDialerPage() {
   const [dispValue, setDispValue] = useState<(typeof DISPOSITIONS)[number]>('INTERESTED');
   const [dispNotes, setDispNotes] = useState('');
   const [selectedCallId, setSelectedCallId] = useState<string | null>(null);
+  const [postCallPreview, setPostCallPreview] = useState<{
+    callSessionId: string;
+    approvalId: string | null;
+    draftText: string;
+    callbackCreated: boolean;
+    coachingTips: string[];
+  } | null>(null);
+
+  const cancelCallMutation = useMutation({
+    mutationFn: (callId: string) => api.post(`/dialer/calls/${callId}/cancel`, {}),
+    onSuccess: () => {
+      pushToast({ title: 'Call stopped', variant: 'success' });
+      void qc.invalidateQueries({ queryKey: ['dialer-calls'] });
+      void qc.invalidateQueries({ queryKey: ['dialer-leads'] });
+    },
+    onError: (e) =>
+      pushToast({
+        title: 'Could not stop call',
+        description: e instanceof ApiClientError ? e.message : 'Try again',
+        variant: 'error',
+      }),
+  });
+
+  const postCallFollowUpMutation = useMutation({
+    mutationFn: (callId: string) =>
+      api.post<{
+        callSessionId: string;
+        conversationId: string | null;
+        approvalId: string | null;
+        draftText: string;
+        callbackCreated: boolean;
+        coachingTips: string[];
+      }>(`/dialer/calls/${callId}/post-call-followup`, {}),
+    onSuccess: (res) => {
+      setPostCallPreview(res);
+      pushToast({
+        title: res.approvalId
+          ? 'Post-call follow-up queued in Pending Approvals'
+          : 'Post-call follow-up draft & coaching ready',
+        description: res.callbackCreated ? 'Also auto-scheduled a callback task for tomorrow.' : undefined,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Could not draft post-call follow-up',
+        description: err instanceof ApiClientError ? err.message : 'Please try again',
+        variant: 'error',
+      });
+    },
+  });
 
   const [aiCallLead, setAiCallLead] = useState<DialerLeadRow | null>(null);
   const [selectedVoiceAgentId, setSelectedVoiceAgentId] = useState('');
@@ -515,14 +566,14 @@ export function SmartDialerPage() {
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-white/20 bg-white/12 text-[11px] font-semibold text-white"
           >
             <span className={`h-1.5 w-1.5 rounded-full ${ari?.connected ? 'bg-emerald-300' : 'bg-amber-300'}`} />
-            <span className="hidden sm:inline">Asterisk</span>
+            <span>Asterisk</span>
           </span>
           <span
             title={dograh?.connected ? `Dograh v${dograh.version} (${dograh.latencyMs}ms)` : 'Dograh offline'}
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-white/20 bg-white/12 text-[11px] font-semibold text-white"
           >
             <span className={`h-1.5 w-1.5 rounded-full ${dograh?.connected ? 'bg-emerald-300' : 'bg-white/40'}`} />
-            <span className="hidden sm:inline">Dograh</span>
+            <span>Dograh</span>
           </span>
           <button
             type="button"
@@ -535,11 +586,11 @@ export function SmartDialerPage() {
         </div>
       </div>
 
-      {/* Clean Underline Tab Navigation */}
+      {/* Corbel Pill Tab Navigation */}
       <div
         role="tablist"
         aria-label="Smart Dialer sections"
-        className="flex items-center gap-5 overflow-x-auto border-b border-[#E5E7EB]"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1"
       >
         {(
           [
@@ -559,15 +610,14 @@ export function SmartDialerPage() {
               role="tab"
               aria-selected={active}
               onClick={() => setTab(item.id)}
-              className={`relative inline-flex items-center gap-1.5 pb-2.5 pt-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                active ? 'text-[#111827]' : 'text-[#6B7280] hover:text-[#111827]'
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all ${
+                active
+                  ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                  : 'bg-white/75 text-[var(--cb-muted,#4c5a65)] border border-[var(--cb-line,rgba(20,32,42,0.09))] hover:bg-white hover:text-[var(--cb-text,#14202a)]'
               }`}
             >
-              <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#059669]' : 'text-[#9CA3AF]'}`} />
+              <Icon className="h-3.5 w-3.5" />
               {item.label}
-              {active && (
-                <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#059669]" />
-              )}
             </button>
           );
         })}
@@ -627,13 +677,13 @@ export function SmartDialerPage() {
               }}
             />
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
               {activeCallerNumbers.length > 0 && (
                 <select
                   aria-label="Outbound Caller ID"
                   value={effectiveCallerId}
                   onChange={(e) => setSelectedCallerId(e.target.value)}
-                  className="h-8 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs font-mono text-[#111827]"
+                  className="h-8 w-full sm:w-auto max-w-full min-w-0 truncate px-3 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/90 text-xs font-medium text-[var(--cb-text,#14202a)]"
                 >
                   {activeCallerNumbers.map((n) => (
                     <option key={n.id} value={n.id}>
@@ -947,6 +997,26 @@ export function SmartDialerPage() {
                       </td>
                       <td className="p-3 text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex items-center gap-1.5">
+                          {[
+                            'QUEUED',
+                            'VALIDATING',
+                            'RESERVED',
+                            'INITIATING',
+                            'RINGING',
+                            'ANSWERED',
+                            'IN_PROGRESS',
+                            'ON_HOLD',
+                          ].includes(c.status) && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="h-7 px-2.5 text-rose-700 border-rose-200 bg-rose-50 hover:bg-rose-100"
+                              disabled={cancelCallMutation.isPending}
+                              onClick={() => cancelCallMutation.mutate(c.id)}
+                            >
+                              Stop
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="ghost"
@@ -954,6 +1024,15 @@ export function SmartDialerPage() {
                             onClick={() => setSelectedCallId(c.id)}
                           >
                             Details
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="h-7 px-2.5"
+                            disabled={postCallFollowUpMutation.isPending}
+                            onClick={() => postCallFollowUpMutation.mutate(c.id)}
+                          >
+                            Follow-Up
                           </Button>
                           <Button
                             size="sm"
@@ -973,6 +1052,51 @@ export function SmartDialerPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {postCallPreview && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Badge variant="success">Post-Call Action &amp; Coaching Ready</Badge>
+                  {postCallPreview.approvalId && (
+                    <span className="text-xs text-emerald-900 font-medium">
+                      Email recap queued in Pending Approvals
+                    </span>
+                  )}
+                  {postCallPreview.callbackCreated && (
+                    <Badge variant="brand">Callback Auto-Scheduled</Badge>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPostCallPreview(null)}
+                  className="text-xs text-emerald-800 hover:underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="rounded-lg border border-emerald-200/80 bg-white p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-900 mb-1.5">
+                    Drafted Recap Email
+                  </p>
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-[#111827] leading-relaxed">
+                    {postCallPreview.draftText}
+                  </pre>
+                </div>
+                <div className="rounded-lg border border-emerald-200/80 bg-white p-3">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-900 mb-1.5">
+                    AI Call Coaching Tips
+                  </p>
+                  <ul className="space-y-1.5 text-xs text-[#374151] list-disc pl-4">
+                    {postCallPreview.coachingTips.map((tip, idx) => (
+                      <li key={idx}>{tip}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
             </div>
           )}
         </Card>

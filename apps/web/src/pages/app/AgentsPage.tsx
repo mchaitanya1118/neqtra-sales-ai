@@ -131,6 +131,17 @@ interface ApprovalDTO {
     contact: { firstName: string; lastName: string | null; email: string; company: string | null };
     messages: Array<{ bodyText: string; direction: string }>;
   };
+  explainability?: {
+    intent: string | null;
+    sentiment: string | null;
+    priority: string | null;
+    confidence: number | null;
+    summary: string | null;
+    safetyFlags: string[];
+    safeToAutoSend: boolean | null;
+    modelKey: string | null;
+    citations: Array<{ documentTitle: string; excerpt: string; score: number | null }>;
+  } | null;
 }
 
 interface PlaygroundResult {
@@ -1190,6 +1201,84 @@ export function AgentsPage() {
                 ) : (
                   <div className="p-3.5 rounded-2xl bg-[var(--cb-well,rgba(20,32,42,0.05))] border border-[var(--cb-line,rgba(20,32,42,0.08))] text-xs text-[var(--cb-text,#14202a)] whitespace-pre-wrap">
                     {ap.proposedReply}
+                  </div>
+                )}
+
+                {ap.explainability && (
+                  <div className="rounded-2xl border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-white/70 p-3.5 space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--cb-text,#14202a)]">
+                        <Sparkles className="h-3.5 w-3.5" style={{ color: 'var(--cb-primary-ink, #1d5578)' }} />
+                        Why AI wrote this
+                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {typeof ap.explainability.confidence === 'number' && (
+                          <Badge
+                            variant={
+                              ap.explainability.confidence >= 0.8
+                                ? 'success'
+                                : ap.explainability.confidence >= 0.6
+                                  ? 'warning'
+                                  : 'danger'
+                            }
+                          >
+                            {Math.round(ap.explainability.confidence * 100)}% confidence
+                          </Badge>
+                        )}
+                        {ap.explainability.intent && (
+                          <Badge variant="brand">{readable(ap.explainability.intent)}</Badge>
+                        )}
+                        {ap.explainability.sentiment && (
+                          <Badge variant="neutral">{readable(ap.explainability.sentiment)}</Badge>
+                        )}
+                        {ap.explainability.modelKey && (
+                          <span className="text-[10.5px] font-mono text-[var(--cb-faint,#64748b)]">
+                            {ap.explainability.modelKey}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {ap.explainability.summary && (
+                      <p className="text-[11.5px] text-[var(--cb-muted,#4c5a65)] leading-relaxed">
+                        {ap.explainability.summary}
+                      </p>
+                    )}
+
+                    {ap.explainability.citations.length > 0 && (
+                      <div className="space-y-1.5">
+                        <p className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--cb-faint,#64748b)]">
+                          Knowledge Base Sources ({ap.explainability.citations.length})
+                        </p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {ap.explainability.citations.map((c, idx) => (
+                            <div
+                              key={`${c.documentTitle}-${idx}`}
+                              className="rounded-xl border border-[var(--cb-line,rgba(20,32,42,0.08))] bg-[var(--cb-well,rgba(20,32,42,0.04))] px-2.5 py-2"
+                            >
+                              <p className="text-[11px] font-semibold text-[var(--cb-text,#14202a)] truncate">
+                                {c.documentTitle}
+                              </p>
+                              {c.excerpt && (
+                                <p className="text-[10.5px] text-[var(--cb-muted,#4c5a65)] line-clamp-2 mt-0.5 leading-snug">
+                                  {c.excerpt}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {ap.explainability.safetyFlags.length > 0 && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/90 px-2.5 py-2 text-[11px] text-rose-700 flex items-center gap-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          <strong>Safety check:</strong>{' '}
+                          {ap.explainability.safetyFlags.map(readable).join(', ')}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
 

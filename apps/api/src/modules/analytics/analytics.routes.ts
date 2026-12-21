@@ -556,3 +556,300 @@ analyticsRouter.get(
     }
   }
 );
+
+/**
+ * GET /api/v1/analytics/roi-attribution
+ * End-to-end AI Revenue Attribution & ROI:
+ * cost per booked meeting, AI-influenced pipeline & won revenue, channel ROI, and agent leaderboard.
+ */
+analyticsRouter.get(
+  '/roi-attribution',
+  requirePermission('analytics:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { organizationId, workspaceId } = req.tenant!;
+      const scope = { organizationId, ...(workspaceId ? { workspaceId } : {}) };
+
+      const [
+        aiSpendAgg,
+        telephonySpendAgg,
+        meetingsBooked,
+        aiTouchedConversations,
+        leads,
+        agents,
+        channelCounts,
+        callCount,
+      ] = await Promise.all([
+        prisma.aIUsageRecord.aggregate({
+          where: scope,
+          _sum: { estimatedCostUsd: true },
+          _count: { id: true },
+        }),
+        prisma.telephonyCostRecord.aggregate({
+          where: scope,
+          _sum: { customerChargeMicros: true },
+        }),
+        prisma.meeting.count({
+          where: { ...scope, status: { notIn: ['CANCELLED', 'NO_SHOW'] } },
+        }),
+        prisma.agentExecution.findMany({
+          where: scope,
+          select: { conversationId: true, agentId: true, costUsdMicros: true, latencyMs: true },
+          take: 5000,
+        }),
+        prisma.lead.findMany({
+          where: { ...scope, deletedAt: null, mergedIntoId: null },
+          select: {
+            id: true,
+            dealValueCents: true,
+            contactId: true,
+            stage: { select: { isWon: true } },
+            contact: {
+              select: {
+                conversations: {
+                  select: { id: true, channel: true },
+                },
+              },
+            },
+          },
+        }),
+        prisma.aIAgent.findMany({
+          where: { ...scope, deletedAt: null },
+          select: { id: true, name: true, type: true, executionMode: true, status: true },
+        }),
+        prisma.conversation.groupBy({
+          by: ['channel'],
+          where: scope,
+          _count: { id: true },
+        }),
+        prisma.callSession.count({ where: scope }),
+      ]);
+
+      const aiConvIds = new Set(
+        aiTouchedConversations.map((e) => e.conversationId).filter((id): id is string => Boolean(id))
+      );
+
+      let totalPipelineCents = 0;
+      let aiInfluencedPipelineCents = 0;
+      let aiInfluencedWonCents = 0;
+      let aiInfluencedLeadsCount = 0;
+
+      const channelPipeline = new Map<string, { conversations: number; pipelineCents: number; wonCents: number }>();
+      for (const row of channelCounts) {
+        channelPipeline.set(row.channel, { conversations: row._count.id, pipelineCents: 0, wonCents: 0 });
+      }
+      if (callCount > 0 && !channelPipeline.has('phone')) {
+        channelPipeline.set('phone', { conversations: callCount, pipelineCents: 0, wonCents: 0 });
+      } else if (callCount > 0 && channelPipeline.has('phone')) {
+        channelPipeline.get('phone')!.conversations += callCount;
+      }
+
+      for (const lead of leads) {
+        totalPipelineCents += lead.dealValueCents;
+        const convs = lead.contact.conversations;
+        const touchedByAi = convs.some((c) => aiConvIds.has(c.id));
+        if (touchedByAi) {
+          aiInfluencedLeadsCount += 1;
+          aiInfluencedPipelineCents += lead.dealValueCents;
+          if (lead.stage?.isWon) {
+            aiInfluencedWonCents += lead.dealValueCents;
+          }
+        }
+        const primaryChannel = convs[0]?.channel ?? 'email';
+        const bucket = channelPipeline.get(primaryChannel) ?? { conversations: 0, pipelineCents: 0, wonCents: 0 };
+        bucket.pipelineCents += lead.dealValueCents;
+        if (lead.stage?.isWon) bucket.wonCents += lead.dealValueCents;
+        channelPipeline.set(primaryChannel, bucket);
+      }
+
+      const totalAiSpendUsd = Number((aiSpendAgg._sum.estimatedCostUsd ?? 0).toFixed(4));
+      const totalTelephonySpendUsd = Number(
+        ((telephonySpendAgg._sum.customerChargeMicros ?? 0) / 1_000_000).toFixed(4)
+      );
+      const totalSpendUsd = Number((totalAiSpendUsd + totalTelephonySpendUsd).toFixed(4));
+      const costPerBookedMeetingUsd =
+        meetingsBooked > 0 ? Number((totalSpendUsd / meetingsBooked).toFixed(2)) : null;
+      const roiMultiple =
+        totalSpendUsd > 0 && aiInfluencedWonCents > 0
+          ? Number(((aiInfluencedWonCents / 100) / totalSpendUsd).toFixed(1))
+          : null;
+
+      // Agent leaderboard
+      const execByAgent = new Map<string, { runs: number; costMicros: number; latencySum: number }>();
+      for (const e of aiTouchedConversations) {
+        const cur = execByAgent.get(e.agentId) ?? { runs: 0, costMicros: 0, latencySum: 0 };
+        cur.runs += 1;
+        cur.costMicros += e.costUsdMicros;
+        cur.latencySum += e.latencyMs;
+        execByAgent.set(e.agentId, cur);
+      }
+
+      const agentLeaderboard = agents
+        .map((a) => {
+          const stat = execByAgent.get(a.id) ?? { runs: 0, costMicros: 0, latencySum: 0 };
+          return {
+            agentId: a.id,
+            name: a.name,
+            role: a.type,
+            status: a.status,
+            executionMode: a.executionMode,
+            executions: stat.runs,
+            spendUsd: Number((stat.costMicros / 1_000_000).toFixed(4)),
+            avgLatencyMs: stat.runs > 0 ? Math.round(stat.latencySum / stat.runs) : 0,
+          };
+        })
+        .sort((a, b) => b.executions - a.executions);
+
+      res.json({
+        success: true,
+        data: {
+          totalAiSpendUsd,
+          totalTelephonySpendUsd,
+          totalSpendUsd,
+          totalAiRequests: aiSpendAgg._count.id,
+          meetingsBooked,
+          costPerBookedMeetingUsd,
+          totalPipelineCents,
+          aiInfluencedPipelineCents,
+          aiInfluencedWonCents,
+          aiInfluencedLeadsCount,
+          roiMultiple,
+          channelBreakdown: Array.from(channelPipeline.entries()).map(([channel, stats]) => ({
+            channel,
+            ...stats,
+          })),
+          agentLeaderboard,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/analytics/agency-rollup
+ * Cross-workspace Agency Command Center rollup for all active workspaces in the organization.
+ */
+analyticsRouter.get(
+  '/agency-rollup',
+  requirePermission('analytics:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { organizationId } = req.tenant!;
+      const since30d = new Date(Date.now() - 30 * 86_400_000);
+
+      const workspaces = await prisma.workspace.findMany({
+        where: { organizationId, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, name: true, timezone: true, createdAt: true },
+      });
+
+      const rows = await Promise.all(
+        workspaces.map(async (ws) => {
+          const [
+            leadsCount,
+            openThreads,
+            aiReplies30d,
+            meetings30d,
+            pipelineAgg,
+            wonAgg,
+            aiSpendAgg,
+            connectedMailboxes,
+          ] = await Promise.all([
+            prisma.lead.count({ where: { organizationId, workspaceId: ws.id, deletedAt: null } }),
+            prisma.conversation.count({
+              where: {
+                organizationId,
+                workspaceId: ws.id,
+                folder: 'INBOX',
+                status: { notIn: ['ARCHIVED', 'CLOSED', 'RESOLVED'] },
+              },
+            }),
+            prisma.message.count({
+              where: {
+                organizationId,
+                conversation: { workspaceId: ws.id },
+                senderType: 'AI_AGENT',
+                direction: 'OUTBOUND',
+                sentAt: { gte: since30d },
+              },
+            }),
+            prisma.meeting.count({
+              where: {
+                organizationId,
+                workspaceId: ws.id,
+                status: { notIn: ['CANCELLED', 'NO_SHOW'] },
+                createdAt: { gte: since30d },
+              },
+            }),
+            prisma.lead.aggregate({
+              where: { organizationId, workspaceId: ws.id, deletedAt: null },
+              _sum: { dealValueCents: true },
+            }),
+            prisma.lead.aggregate({
+              where: {
+                organizationId,
+                workspaceId: ws.id,
+                deletedAt: null,
+                stage: { isWon: true },
+              },
+              _sum: { dealValueCents: true },
+            }),
+            prisma.aIUsageRecord.aggregate({
+              where: { organizationId, workspaceId: ws.id, createdAt: { gte: since30d } },
+              _sum: { estimatedCostUsd: true },
+            }),
+            prisma.integration.count({
+              where: {
+                organizationId,
+                workspaceId: ws.id,
+                provider: { in: ['GMAIL', 'OUTLOOK', 'SMTP_IMAP'] },
+                status: 'CONNECTED',
+              },
+            }),
+          ]);
+
+          return {
+            workspaceId: ws.id,
+            workspaceName: ws.name,
+            timezone: ws.timezone,
+            leadsCount,
+            openThreads,
+            aiReplies30d,
+            meetings30d,
+            pipelineValueCents: pipelineAgg._sum.dealValueCents ?? 0,
+            wonValueCents: wonAgg._sum.dealValueCents ?? 0,
+            aiSpend30dUsd: Number((aiSpendAgg._sum.estimatedCostUsd ?? 0).toFixed(4)),
+            connectedMailboxes,
+          };
+        })
+      );
+
+      const totals = rows.reduce(
+        (acc, r) => ({
+          leadsCount: acc.leadsCount + r.leadsCount,
+          openThreads: acc.openThreads + r.openThreads,
+          aiReplies30d: acc.aiReplies30d + r.aiReplies30d,
+          meetings30d: acc.meetings30d + r.meetings30d,
+          pipelineValueCents: acc.pipelineValueCents + r.pipelineValueCents,
+          wonValueCents: acc.wonValueCents + r.wonValueCents,
+          aiSpend30dUsd: Number((acc.aiSpend30dUsd + r.aiSpend30dUsd).toFixed(4)),
+        }),
+        {
+          leadsCount: 0,
+          openThreads: 0,
+          aiReplies30d: 0,
+          meetings30d: 0,
+          pipelineValueCents: 0,
+          wonValueCents: 0,
+          aiSpend30dUsd: 0,
+        }
+      );
+
+      res.json({ success: true, data: { workspaces: rows, totals } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);

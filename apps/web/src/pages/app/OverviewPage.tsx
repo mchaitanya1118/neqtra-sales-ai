@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import {
   Users,
@@ -9,6 +10,7 @@ import {
   Clock,
   TrendingUp,
   AlertCircle,
+  AlertTriangle,
   RefreshCw,
   ArrowUpRight,
   ArrowRight,
@@ -22,7 +24,11 @@ import {
   Send,
   Mail,
   MessageSquare,
+  Sparkles,
+  Phone,
+  ShieldAlert,
 } from 'lucide-react';
+import { api } from '../../lib/api';
 import { DEFAULT_DAYS, useDashboardMetrics, useSetupProgress } from '../../hooks/useDashboard';
 import type { DashboardMetricsDTO } from '@neqtra/types';
 import { useAuthStore } from '../../store/auth';
@@ -169,6 +175,62 @@ export function OverviewPage() {
 
   const { data, isLoading, isError, error, refetch, isFetching } = useDashboardMetrics(days);
   const setup = useSetupProgress();
+
+  const tenantReady = Boolean(activeOrgId && activeWorkspaceId);
+  const slaQuery = useQuery({
+    queryKey: ['overview-sla', activeOrgId, activeWorkspaceId],
+    queryFn: () =>
+      api.get<{ totalAlerts: number; criticalCount: number; breachedCount: number }>(
+        '/conversations/sla-alerts?minutes=15'
+      ),
+    enabled: tenantReady,
+    staleTime: 60_000,
+  });
+  const stalledQuery = useQuery({
+    queryKey: ['overview-stalled', activeOrgId, activeWorkspaceId],
+    queryFn: () => api.get<{ count: number }>('/conversations/stalled?days=3'),
+    enabled: tenantReady,
+    staleTime: 60_000,
+  });
+  const mailboxPoolQuery = useQuery({
+    queryKey: ['overview-mailbox-pool', activeOrgId, activeWorkspaceId],
+    queryFn: () =>
+      api.get<{
+        totalMailboxes: number;
+        totalDailyCapacity: number;
+        totalRemainingToday: number;
+        mailboxes: Array<{ healthStatus: string }>;
+      }>('/workflows/outbound/mailbox-pool'),
+    enabled: tenantReady,
+    staleTime: 60_000,
+  });
+  const pipelinesQuery = useQuery({
+    queryKey: ['overview-pipelines', activeOrgId, activeWorkspaceId],
+    queryFn: () =>
+      api.get<Array<{ atRiskCount?: number; staleCount?: number }>>('/pipelines'),
+    enabled: tenantReady,
+    staleTime: 60_000,
+  });
+  const roiQuery = useQuery({
+    queryKey: ['overview-roi', activeOrgId, activeWorkspaceId],
+    queryFn: () =>
+      api.get<{
+        aiInfluencedPipelineCents: number;
+        costPerBookedMeetingUsd: number | null;
+        totalSpendUsd: number;
+        meetingsBooked: number;
+      }>('/analytics/roi-attribution'),
+    enabled: tenantReady,
+    staleTime: 60_000,
+  });
+
+  const dealsNeedingAttention = (pipelinesQuery.data ?? []).reduce(
+    (sum, p) => sum + (p.atRiskCount ?? 0) + (p.staleCount ?? 0),
+    0
+  );
+  const pausedBounceMailboxes = (mailboxPoolQuery.data?.mailboxes ?? []).filter(
+    (m) => m.healthStatus === 'PAUSED_BOUNCE'
+  ).length;
   const { data: runtime } = useAppRuntime();
   const dashboard = runtime?.effectiveExperience?.appExperience.dashboard;
   const shows = (key: string) => dashboard?.widgets.find((w) => w.key === key)?.visible !== false;
@@ -758,6 +820,153 @@ export function OverviewPage() {
                   {data.qualifiedLeads}
                 </span>
               </Link>
+            </div>
+          )}
+
+          {/* Live Command Center Action Strip (SLA, Ghosted Leads, At-Risk Deals, Mailbox Pool) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+            <Link
+              to="/app/inbox"
+              className={`cb-pane px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                (slaQuery.data?.criticalCount ?? 0) + (slaQuery.data?.breachedCount ?? 0) > 0
+                  ? 'border-rose-300 bg-rose-50/70 hover:bg-rose-50'
+                  : 'hover:bg-white/90'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 text-xs font-semibold text-[var(--cb-text)]">
+                <span className="h-8 w-8 rounded-xl flex items-center justify-center bg-rose-100/80 text-rose-600 shrink-0">
+                  <AlertTriangle className="h-4 w-4" />
+                </span>
+                <span>
+                  <span className="block">Speed-to-Lead SLA</span>
+                  <span className="block text-[10.5px] font-normal text-[var(--cb-muted)]">
+                    {(slaQuery.data?.criticalCount ?? 0) > 0
+                      ? `${slaQuery.data?.criticalCount} hot critical`
+                      : '15m response target'}
+                  </span>
+                </span>
+              </span>
+              <span className="text-lg font-bold tabular-nums text-[var(--cb-text)]">
+                {slaQuery.data?.totalAlerts ?? 0}
+              </span>
+            </Link>
+
+            <Link
+              to="/app/inbox"
+              className="cb-pane px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/90 transition-colors"
+            >
+              <span className="flex items-center gap-2.5 text-xs font-semibold text-[var(--cb-text)]">
+                <span className="h-8 w-8 rounded-xl flex items-center justify-center bg-amber-100/80 text-amber-700 shrink-0">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <span>
+                  <span className="block">Ghosted Leads</span>
+                  <span className="block text-[10.5px] font-normal text-[var(--cb-muted)]">
+                    Ready for Smart Bump
+                  </span>
+                </span>
+              </span>
+              <span className="text-lg font-bold tabular-nums text-[var(--cb-text)]">
+                {stalledQuery.data?.count ?? 0}
+              </span>
+            </Link>
+
+            <Link
+              to="/app/pipeline"
+              className="cb-pane px-4 py-3 flex items-center justify-between gap-3 hover:bg-white/90 transition-colors"
+            >
+              <span className="flex items-center gap-2.5 text-xs font-semibold text-[var(--cb-text)]">
+                <span className="h-8 w-8 rounded-xl flex items-center justify-center bg-orange-100/80 text-orange-700 shrink-0">
+                  <ShieldAlert className="h-4 w-4" />
+                </span>
+                <span>
+                  <span className="block">Deals At Risk / Stale</span>
+                  <span className="block text-[10.5px] font-normal text-[var(--cb-muted)]">
+                    Pipeline health monitor
+                  </span>
+                </span>
+              </span>
+              <span className="text-lg font-bold tabular-nums text-[var(--cb-text)]">
+                {dealsNeedingAttention}
+              </span>
+            </Link>
+
+            <Link
+              to="/app/mailboxes"
+              className={`cb-pane px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+                pausedBounceMailboxes > 0
+                  ? 'border-rose-300 bg-rose-50/70 hover:bg-rose-50'
+                  : 'hover:bg-white/90'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 text-xs font-semibold text-[var(--cb-text)]">
+                <span className="h-8 w-8 rounded-xl flex items-center justify-center bg-emerald-100/80 text-emerald-700 shrink-0">
+                  <Mail className="h-4 w-4" />
+                </span>
+                <span>
+                  <span className="block">Outbound Capacity</span>
+                  <span className="block text-[10.5px] font-normal text-[var(--cb-muted)]">
+                    {pausedBounceMailboxes > 0
+                      ? `${pausedBounceMailboxes} paused by bounce guard`
+                      : `${mailboxPoolQuery.data?.totalMailboxes ?? 0} mailboxes rotating`}
+                  </span>
+                </span>
+              </span>
+              <span className="text-sm font-bold tabular-nums text-[var(--cb-text)]">
+                {mailboxPoolQuery.data
+                  ? `${mailboxPoolQuery.data.totalRemainingToday}/${mailboxPoolQuery.data.totalDailyCapacity}`
+                  : '—'}
+              </span>
+            </Link>
+          </div>
+
+          {/* AI ROI & Smart Dialer Pulse Strip */}
+          {roiQuery.data && (
+            <div className="cb-pane px-5 py-3.5 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-6">
+                <div>
+                  <p className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cb-faint)]">
+                    AI-Influenced Pipeline
+                  </p>
+                  <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                    ${(roiQuery.data.aiInfluencedPipelineCents / 100).toLocaleString()}
+                  </p>
+                </div>
+                <div className="h-7 w-px bg-[var(--cb-line)] hidden sm:block" />
+                <div>
+                  <p className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cb-faint)]">
+                    Cost / Booked Meeting
+                  </p>
+                  <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                    {roiQuery.data.costPerBookedMeetingUsd !== null
+                      ? `$${roiQuery.data.costPerBookedMeetingUsd.toFixed(2)}`
+                      : '—'}
+                  </p>
+                </div>
+                <div className="h-7 w-px bg-[var(--cb-line)] hidden sm:block" />
+                <div>
+                  <p className="text-[10.5px] uppercase tracking-wider font-semibold text-[var(--cb-faint)]">
+                    Total AI + Voice Spend
+                  </p>
+                  <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                    ${roiQuery.data.totalSpendUsd.toFixed(2)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Link
+                  to="/app/smart-dialer"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--cb-line)] bg-white/80 px-3 py-1.5 text-xs font-semibold text-[var(--cb-text)] hover:bg-white transition-colors"
+                >
+                  <Phone className="h-3.5 w-3.5 text-emerald-600" /> Smart Dialer
+                </Link>
+                <Link
+                  to="/app/analytics"
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--cb-pill)] px-3 py-1.5 text-xs font-semibold text-[var(--cb-on-pill)] hover:opacity-90 transition-opacity"
+                >
+                  AI ROI &amp; Agency Rollup <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </div>
             </div>
           )}
 

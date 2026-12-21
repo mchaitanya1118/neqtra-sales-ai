@@ -11,6 +11,12 @@ import {
 } from '../modules/messaging/outbox.service.js';
 import { logger } from '../lib/logger.js';
 import { runTrialExpirationSweep } from '../modules/billing/trial-lifecycle.service.js';
+import { runSlaAutoEscalationSweep } from '../modules/inbox/sla.service.js';
+import {
+  pickNextRotatedMailbox,
+  runBounceRateCircuitBreaker,
+} from '../modules/workflows/outbound-rotation.js';
+import { processDueSequenceSteps } from '../modules/workflows/sequence-runner.js';
 import { realtimeBus } from '../lib/realtime.js';
 import { createBullMQConnection } from '../lib/redis.js';
 import { registerDistributedRateLimiter } from '../lib/redis-rate-limit.js';
@@ -40,6 +46,8 @@ export interface WorkerTickSummary {
   processedSequenceSteps: number;
   stoppedSequences: number;
   failedDeliveries: number;
+  slaEscalations: number;
+  mailboxesPausedByBounce: number;
   lastRunAt: string;
 }
 
@@ -47,6 +55,7 @@ let workerTimer: NodeJS.Timeout | null = null;
 let inFlightTick: Promise<WorkerTickSummary> | null = null;
 let shuttingDown = false;
 let activeBullMQWorkers: { close: () => Promise<void> } | null = null;
+let lastPeriodicGuardAt = 0;
 
 let lastSummary: WorkerTickSummary = {
   recoveredStalledExecutions: 0,
@@ -55,6 +64,8 @@ let lastSummary: WorkerTickSummary = {
   processedSequenceSteps: 0,
   stoppedSequences: 0,
   failedDeliveries: 0,
+  slaEscalations: 0,
+  mailboxesPausedByBounce: 0,
   lastRunAt: new Date(0).toISOString(),
 };
 
@@ -266,6 +277,32 @@ export async function processSingleEnrollmentStep(
       await prisma.workflowEnrollment.updateMany({
         where: { id: enr.id, status: 'ACTIVE', currentStep: enr.currentStep },
         data: { nextRunAt: nextWindow },
+      });
+      return 'deferred';
+    }
+  }
+
+  // Omnichannel steps (Smart Dialer voice calls & LinkedIn touchpoints) route through sequence-runner
+  if (step.channel === 'voice_call' || step.channel === 'linkedin') {
+    const run = await processDueSequenceSteps({
+      organizationId: enr.organizationId,
+      workspaceId: enr.workspaceId,
+      actorUserId: null,
+      sequenceId: enr.sequenceId,
+      limit: 1,
+    });
+    if (run.stopped > 0) return 'stopped';
+    if (run.deferred > 0) return 'deferred';
+    return run.sent > 0 || run.completed > 0 ? 'processed' : 'skipped';
+  }
+
+  // Enforce mailbox rotation daily send caps & bounce-rate circuit breaker for email steps
+  if (step.channel === 'email') {
+    const availableMailbox = await pickNextRotatedMailbox(enr.organizationId, enr.workspaceId);
+    if (!availableMailbox) {
+      await prisma.workflowEnrollment.updateMany({
+        where: { id: enr.id, status: 'ACTIVE', currentStep: enr.currentStep },
+        data: { nextRunAt: new Date(now.getTime() + 60 * 60 * 1000) },
       });
       return 'deferred';
     }
@@ -546,6 +583,39 @@ export async function runWorkerRecoveryTick(options?: {
     }
   }
 
+  // 5. Periodic 24/7 operational guards (every 5 minutes):
+  //    - Speed-to-Lead SLA auto-escalation for unworked hot inbound leads
+  //    - Bounce-rate circuit breaker (>3% 24h bounce rate pauses outbound mailbox rotation)
+  //    - 14-day free trial expiration & credit freeze sweep
+  let slaEscalations = 0;
+  let mailboxesPausedByBounce = 0;
+  if (!options?.organizationId && Date.now() - lastPeriodicGuardAt >= 5 * 60 * 1000) {
+    lastPeriodicGuardAt = Date.now();
+    try {
+      const sla = await runSlaAutoEscalationSweep(15);
+      slaEscalations = sla.escalatedCount;
+      if (slaEscalations > 0) {
+        logger.info({ slaEscalations }, 'sla.auto_escalation_sweep');
+      }
+    } catch (err) {
+      logger.error({ error: (err as Error).message?.slice(0, 300) }, 'sla.auto_escalation_failed');
+    }
+    try {
+      const bounce = await runBounceRateCircuitBreaker(0.03);
+      mailboxesPausedByBounce = bounce.pausedMailboxes;
+      if (mailboxesPausedByBounce > 0) {
+        logger.warn({ mailboxesPausedByBounce }, 'mailbox.bounce_guard_triggered');
+      }
+    } catch (err) {
+      logger.error({ error: (err as Error).message?.slice(0, 300) }, 'mailbox.bounce_guard_failed');
+    }
+    try {
+      await runTrialExpirationSweep();
+    } catch (err) {
+      logger.error({ error: (err as Error).message?.slice(0, 300) }, 'trial.expiration_sweep_failed');
+    }
+  }
+
   lastSummary = {
     recoveredStalledExecutions,
     processedSchedules,
@@ -553,6 +623,8 @@ export async function runWorkerRecoveryTick(options?: {
     processedSequenceSteps,
     stoppedSequences,
     failedDeliveries,
+    slaEscalations,
+    mailboxesPausedByBounce,
     lastRunAt: new Date().toISOString(),
   };
 

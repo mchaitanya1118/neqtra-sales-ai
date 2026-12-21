@@ -53,6 +53,23 @@ interface OverviewDTO {
     cancelled: number;
     pastDue: number;
   };
+  trialFunnel?: {
+    activeTrials: number;
+    expiringSoon: number;
+    expiredTrials: number;
+    paidActive: number;
+  };
+  workerTelemetry?: {
+    running: boolean;
+    bullmqRunning: boolean;
+    shuttingDown: boolean;
+    processedSequenceSteps: number;
+    stoppedSequences: number;
+    failedDeliveries: number;
+    slaEscalations?: number;
+    mailboxesPausedByBounce?: number;
+    lastRunAt: string;
+  };
   revenueActual?: {
     collectedCents: number;
     collectedCount: number;
@@ -308,6 +325,111 @@ export function AdminOverviewPage() {
               />
             </div>
           </section>
+
+          {/* 24/7 Background Worker Telemetry & 14-Day Trial Lifecycle Funnel */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {o.workerTelemetry && (
+              <div className="cb-pane p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[var(--cb-text)]">
+                      24/7 Background Worker &amp; Guardrails
+                    </h3>
+                    <p className="text-[11px] text-[var(--cb-muted)]">
+                      Last tick:{' '}
+                      {o.workerTelemetry.lastRunAt && Date.parse(o.workerTelemetry.lastRunAt) > 0
+                        ? new Date(o.workerTelemetry.lastRunAt).toLocaleTimeString()
+                        : 'Pending'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant={o.workerTelemetry.running ? 'success' : 'danger'}>
+                      {o.workerTelemetry.running ? 'Worker Running' : 'Stopped'}
+                    </Badge>
+                    <Badge variant={o.workerTelemetry.bullmqRunning ? 'brand' : 'neutral'}>
+                      {o.workerTelemetry.bullmqRunning ? 'BullMQ' : 'PG Fallback'}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--cb-well)' }}>
+                    <p className="text-[10.5px] text-[var(--cb-muted)]">Seq Steps</p>
+                    <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                      {o.workerTelemetry.processedSequenceSteps}
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--cb-well)' }}>
+                    <p className="text-[10.5px] text-[var(--cb-muted)]">SLA Escalations</p>
+                    <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                      {o.workerTelemetry.slaEscalations ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--cb-well)' }}>
+                    <p className="text-[10.5px] text-[var(--cb-muted)]">Bounce Paused</p>
+                    <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                      {o.workerTelemetry.mailboxesPausedByBounce ?? 0}
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--cb-well)' }}>
+                    <p className="text-[10.5px] text-[var(--cb-muted)]">Failed Sends</p>
+                    <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                      {o.workerTelemetry.failedDeliveries}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {o.trialFunnel && (
+              <div className="cb-pane p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[var(--cb-text)]">
+                      14-Day Trial Lifecycle Funnel
+                    </h3>
+                    <p className="text-[11px] text-[var(--cb-muted)]">
+                      Automated credit freeze &amp; owner renewal alerts
+                    </p>
+                  </div>
+                  <Badge variant="brand">
+                    {o.trialFunnel.activeTrials + o.trialFunnel.paidActive > 0
+                      ? `${Math.round(
+                          (o.trialFunnel.paidActive /
+                            (o.trialFunnel.activeTrials + o.trialFunnel.paidActive)) *
+                            100
+                        )}% paid share`
+                      : 'No subscriptions'}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--cb-well)' }}>
+                    <p className="text-[10.5px] text-[var(--cb-muted)]">Active Trials</p>
+                    <p className="text-base font-bold tabular-nums text-[var(--cb-text)]">
+                      {o.trialFunnel.activeTrials}
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-2.5 bg-amber-50/90 border border-amber-200/70">
+                    <p className="text-[10.5px] text-amber-800">Expiring ≤ 3d</p>
+                    <p className="text-base font-bold tabular-nums text-amber-900">
+                      {o.trialFunnel.expiringSoon}
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-2.5 bg-rose-50/90 border border-rose-200/70">
+                    <p className="text-[10.5px] text-rose-800">Expired / Frozen</p>
+                    <p className="text-base font-bold tabular-nums text-rose-900">
+                      {o.trialFunnel.expiredTrials}
+                    </p>
+                  </div>
+                  <div className="rounded-xl p-2.5 bg-emerald-50/90 border border-emerald-200/70">
+                    <p className="text-[10.5px] text-emerald-800">Paid Active</p>
+                    <p className="text-base font-bold tabular-nums text-emerald-900">
+                      {o.trialFunnel.paidActive}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <div className="cb-ocean p-5 flex flex-col justify-between gap-4">

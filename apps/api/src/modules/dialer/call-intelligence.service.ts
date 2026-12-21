@@ -1,6 +1,8 @@
 import { prisma, type Prisma } from '@neqtra/database';
 import { AppError, NotFoundError } from '@neqtra/shared';
+import { recordActivityEvent } from '../../lib/activity.js';
 import { realtimeBus } from '../../lib/realtime.js';
+import { queueForApproval } from '../ai/reply.service.js';
 import {
   executeMeteredAICall,
   recordAIUsage,
@@ -400,4 +402,183 @@ export async function analyzeCallTranscript(params: {
   }
 
   return summary;
+}
+
+export interface PostCallActionResult {
+  callSessionId: string;
+  conversationId: string | null;
+  approvalId: string | null;
+  draftText: string;
+  callbackCreated: boolean;
+  coachingTips: string[];
+}
+
+/**
+ * Turns a completed Smart Dialer call (summary + transcript + disposition) into:
+ * 1) A personalized post-call recap email queued in Pending Approvals (when contact has email)
+ * 2) An automatic CallbackTask if a callback was requested and none is pending
+ * 3) Actionable call coaching tips based on objections & intent
+ */
+export async function generatePostCallFollowUp(params: {
+  organizationId: string;
+  workspaceId: string;
+  callSessionId: string;
+  actorUserId: string;
+}): Promise<PostCallActionResult> {
+  const call = await prisma.callSession.findFirst({
+    where: {
+      id: params.callSessionId,
+      organizationId: params.organizationId,
+      workspaceId: params.workspaceId,
+    },
+    include: {
+      summary: true,
+      transcript: true,
+    },
+  });
+  if (!call) throw new NotFoundError('CallSession');
+
+  const dialerLead = call.dialerLeadId
+    ? await prisma.dialerLead.findFirst({
+        where: { id: call.dialerLeadId, organizationId: params.organizationId },
+      })
+    : null;
+  const contact = dialerLead?.contactId
+    ? await prisma.contact.findFirst({
+        where: { id: dialerLead.contactId, organizationId: params.organizationId, deletedAt: null },
+      })
+    : null;
+
+  const firstName = contact?.firstName ?? dialerLead?.firstName ?? 'there';
+  const company = contact?.company ?? dialerLead?.company ?? null;
+  const summaryText = call.summary?.summaryText ?? call.dispositionNotes ?? null;
+  const recommendedAction = call.summary?.recommendedAction ?? null;
+  const objections = Array.isArray(call.summary?.objectionsJson)
+    ? (call.summary!.objectionsJson as unknown[]).map((o) => String(o)).filter(Boolean)
+    : [];
+
+  // Build coaching tips from call intelligence
+  const coachingTips: string[] = [];
+  if (objections.length > 0) {
+    coachingTips.push(`Address objection directly in follow-up: "${objections[0]}"`);
+  }
+  if (call.summary?.meetingRequested) {
+    coachingTips.push('Prospect signaled meeting interest — include 2 concrete time slots or your booking link.');
+  }
+  if (call.summary?.callbackRequested) {
+    coachingTips.push('Callback requested — confirm exact date/time and timezone in writing.');
+  }
+  if (call.durationSec > 0 && call.durationSec < 45) {
+    coachingTips.push('Short call (<45s) — lead with a crisp 1-sentence value hook in the email recap.');
+  }
+  if (recommendedAction) {
+    coachingTips.push(`Recommended next step: ${recommendedAction}`);
+  }
+  if (coachingTips.length === 0) {
+    coachingTips.push('Keep the recap under 90 words with one clear yes/no next step.');
+  }
+
+  // Build concise, grounded post-call follow-up email draft
+  const draftLines = [
+    `Hi ${firstName},`,
+    '',
+    `Thanks for taking a moment to speak with me today${company ? ` about ${company}` : ''}.`,
+    summaryText ? `\nQuick recap from our conversation:\n${summaryText}` : '',
+    objections.length > 0
+      ? `\nRegarding ${objections[0]} — happy to share a quick breakdown so your team has full clarity.`
+      : '',
+    recommendedAction
+      ? `\nNext step: ${recommendedAction}`
+      : '\nWould it make sense to grab 15 minutes later this week to walk through the details?',
+    '',
+    'Best,',
+  ].filter((line) => line !== '');
+  const draftText = draftLines.join('\n');
+
+  let conversationId: string | null = null;
+  let approvalId: string | null = null;
+
+  if (contact && !contact.optedOut) {
+    let conversation = await prisma.conversation.findFirst({
+      where: {
+        organizationId: params.organizationId,
+        workspaceId: params.workspaceId,
+        contactId: contact.id,
+        channel: 'email',
+        status: { notIn: ['CLOSED', 'ARCHIVED'] },
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+    if (!conversation) {
+      conversation = await prisma.conversation.create({
+        data: {
+          organizationId: params.organizationId,
+          workspaceId: params.workspaceId,
+          contactId: contact.id,
+          channel: 'email',
+          subject: `Quick recap from our call${company ? ` — ${company}` : ''}`,
+          status: 'AWAITING_APPROVAL',
+          folder: 'INBOX',
+        },
+      });
+    }
+    conversationId = conversation.id;
+
+    const approval = await queueForApproval({
+      organizationId: params.organizationId,
+      workspaceId: params.workspaceId,
+      conversationId: conversation.id,
+      agentId: null,
+      proposedReply: draftText,
+      proposal: null,
+    });
+    approvalId = approval.id;
+
+    await recordActivityEvent({
+      organizationId: params.organizationId,
+      workspaceId: params.workspaceId,
+      actorId: params.actorUserId,
+      contactId: contact.id,
+      conversationId: conversation.id,
+      eventType: 'FOLLOW_UP_CREATED',
+      title: `Post-call follow-up drafted for ${firstName}`,
+      description: summaryText?.slice(0, 140) ?? 'Generated from Smart Dialer call session',
+    });
+  }
+
+  let callbackCreated = false;
+  if (call.dialerLeadId && call.summary?.callbackRequested) {
+    const existingCb = await prisma.callbackTask.findFirst({
+      where: {
+        organizationId: params.organizationId,
+        workspaceId: params.workspaceId,
+        dialerLeadId: call.dialerLeadId,
+        status: 'PENDING',
+      },
+      select: { id: true },
+    });
+    if (!existingCb) {
+      await prisma.callbackTask.create({
+        data: {
+          organizationId: params.organizationId,
+          workspaceId: params.workspaceId,
+          dialerLeadId: call.dialerLeadId,
+          assignedUserId: params.actorUserId,
+          scheduledFor: new Date(Date.now() + 24 * 60 * 60 * 1000),
+          notes: recommendedAction ?? summaryText ?? 'Auto-scheduled callback from call summary',
+          status: 'PENDING',
+        },
+      });
+      callbackCreated = true;
+    }
+  }
+
+  return {
+    callSessionId: call.id,
+    conversationId,
+    approvalId,
+    draftText,
+    callbackCreated,
+    coachingTips,
+  };
 }

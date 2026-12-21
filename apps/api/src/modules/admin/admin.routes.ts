@@ -271,6 +271,24 @@ adminRouter.get(
       const arrCents = mrrCents * 12;
       const totalTokens = (aiUsage._sum.inputTokens ?? 0) + (aiUsage._sum.outputTokens ?? 0);
 
+      const nowDate = new Date();
+      const inThreeDays = new Date(nowDate.getTime() + 3 * 86_400_000);
+      const [trialExpiringSoonCount, trialExpiredCount] = await Promise.all([
+        prisma.subscription.count({
+          where: {
+            status: 'TRIALING',
+            currentPeriodEnd: { gte: nowDate, lte: inThreeDays },
+          },
+        }),
+        prisma.subscription.count({
+          where: {
+            status: { in: ['TRIALING', 'PAST_DUE'] },
+            currentPeriodEnd: { lt: nowDate },
+          },
+        }),
+      ]);
+      const workerTelemetry = getWorkerTelemetry();
+
       res.json({
         success: true,
         data: {
@@ -295,6 +313,13 @@ adminRouter.get(
             cancelled: cancelledSubsCount,
             pastDue: pastDueSubsCount,
           },
+          trialFunnel: {
+            activeTrials: trialSubsCount,
+            expiringSoon: trialExpiringSoonCount,
+            expiredTrials: trialExpiredCount,
+            paidActive: activeSubs.length,
+          },
+          workerTelemetry,
           revenueActual: {
             collectedCents: paymentsPaid._sum.amountCents ?? 0,
             collectedCount: paymentsPaid._count.id,

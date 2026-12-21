@@ -10,6 +10,7 @@ services:
       context: ./infra/telephony/asterisk
       dockerfile: Dockerfile
     container_name: neqtra-asterisk
+    hostname: neqtra-pbx.local
     restart: unless-stopped
     environment:
       ASTERISK_ARI_USER: ${ASTERISK_ARI_USER:-neqtra_ari}
@@ -17,6 +18,10 @@ services:
       ASTERISK_EXTERNAL_IP: ${ASTERISK_EXTERNAL_IP:-127.0.0.1}
       SIP_TEST_1001_PASSWORD: ${SIP_TEST_1001_PASSWORD:-neqtra_local_1001}
       SIP_TEST_1002_PASSWORD: ${SIP_TEST_1002_PASSWORD:-neqtra_local_1002}
+      VOBIZ_TRUNK_HOST: ${VOBIZ_TRUNK_HOST:-disabled.invalid}
+      VOBIZ_TRUNK_USER: ${VOBIZ_TRUNK_USER:-unconfigured}
+      VOBIZ_TRUNK_PASSWORD: ${VOBIZ_TRUNK_PASSWORD:-unconfigured}
+      VOBIZ_CALLER_ID: ${VOBIZ_CALLER_ID:-+10000000000}
     ports:
       # Internal ARI HTTP/WS — bound ONLY to localhost (never public internet)
       - "127.0.0.1:${ASTERISK_ARI_PORT:-8088}:8088"
@@ -55,7 +60,6 @@ services:
       - --no-tlsv1
       - --no-tlsv1_1
       - --denied-peer-ip=10.0.0.0-10.255.255.255
-      - --denied-peer-ip=172.16.0.0-172.31.255.255
       - --denied-peer-ip=192.168.0.0-192.168.255.255
       - --denied-peer-ip=127.0.0.0-127.255.255.255
     ports:
@@ -65,10 +69,11 @@ services:
     networks:
       - neqtra-telephony
     healthcheck:
-      test: ["CMD-SHELL", "turnutils_uclient -h >/dev/null 2>&1 || exit 1"]
-      interval: 20s
+      test: ["CMD-SHELL", "turnutils_stunclient 127.0.0.1 >/dev/null 2>&1 || exit 1"]
+      interval: 15s
       timeout: 5s
       retries: 3
+      start_period: 10s
 
 volumes:
   asterisk_recordings:

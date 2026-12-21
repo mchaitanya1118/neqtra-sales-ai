@@ -9,6 +9,7 @@ import {
   type DialerQueueItemStatus,
 } from '@neqtra/database';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '@neqtra/shared';
+import { realtimeBus } from '../../lib/realtime.js';
 import {
   requireAuth,
   requirePermission,
@@ -38,6 +39,7 @@ import {
   getVoiceProviderCatalog,
   handleVoiceOptOut,
   initiateAiVoiceCall,
+  syncActiveDograhCallsForWorkspace,
 } from './ai-voice-dialer.service.js';
 import {
   deleteCallRecording,
@@ -48,6 +50,7 @@ import {
 } from './recording-storage.service.js';
 import {
   analyzeCallTranscript,
+  generatePostCallFollowUp,
   saveCallTranscript,
   transcribeCallWithWhisper,
 } from './call-intelligence.service.js';
@@ -159,7 +162,7 @@ dialerRouter.get(
 
 dialerRouter.get(
   '/sip-credentials',
-  requirePermission('org:read'),
+  requirePermission('leads:write'),
   async (req: AuthenticatedRequest, res, next) => {
     try {
       const requestedExt = String(req.query.extension || '1001');
@@ -974,6 +977,8 @@ dialerRouter.get(
       const { organizationId, workspaceId } = req.tenant!;
       if (!workspaceId) throw new AppError(400, 'WORKSPACE_REQUIRED', 'X-Workspace-Id header is required.');
 
+      await syncActiveDograhCallsForWorkspace(organizationId, workspaceId).catch(() => {});
+
       const status = String(req.query.status || 'ALL');
       const disposition = String(req.query.disposition || 'ALL');
       const direction = String(req.query.direction || 'ALL');
@@ -1010,6 +1015,55 @@ dialerRouter.get(
         data: rows,
         meta: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dialerRouter.post(
+  '/calls/:id/cancel',
+  requirePermission('leads:write'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { organizationId, workspaceId } = req.tenant!;
+      if (!workspaceId) throw new AppError(400, 'WORKSPACE_REQUIRED', 'X-Workspace-Id header is required.');
+
+      const existing = await prisma.callSession.findFirst({
+        where: { id: String(req.params.id), organizationId, workspaceId },
+      });
+      if (!existing) throw new NotFoundError('CallSession');
+
+      const now = new Date();
+      const durationSec =
+        existing.durationSec ||
+        Math.max(0, Math.round((now.getTime() - existing.startedAt.getTime()) / 1000));
+
+      const [updated] = await prisma.$transaction([
+        prisma.callSession.update({
+          where: { id: existing.id },
+          data: {
+            status: 'CANCELLED',
+            endedAt: existing.endedAt ?? now,
+            durationSec,
+          },
+        }),
+        prisma.voiceAgentExecution.updateMany({
+          where: { callSessionId: existing.id },
+          data: {
+            status: 'CANCELLED',
+          },
+        }),
+      ]);
+
+      realtimeBus.emit(organizationId, 'dialer.call.updated', {
+        callSessionId: updated.id,
+        workspaceId,
+        status: updated.status,
+        mode: updated.mode,
+      });
+
+      res.json({ success: true, data: { cancelled: true, call: updated } });
     } catch (err) {
       next(err);
     }
@@ -1635,6 +1689,40 @@ dialerRouter.delete(
 );
 
 dialerRouter.post(
+  '/voice-agents/:id/sync-dograh',
+  requirePermission('agents:write'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const existing = await prisma.voiceAgent.findFirst({
+        where: { id: String(req.params.id), organizationId: req.tenant!.organizationId },
+      });
+      if (!existing) throw new NotFoundError('VoiceAgent');
+
+      const created = await dograhAdapter.createWorkflowDefinition({
+        name: existing.name,
+        systemPrompt: existing.systemScript,
+        language: existing.language,
+      });
+
+      const updated = await prisma.voiceAgent.update({
+        where: { id: existing.id },
+        data: { dograhWorkflowId: created.id },
+      });
+
+      res.status(201).json({
+        success: true,
+        data: {
+          voiceAgent: updated,
+          dograhWorkflow: created,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dialerRouter.post(
   '/ai-calls',
   requirePermission('agents:activate'),
   async (req: AuthenticatedRequest, res, next) => {
@@ -2016,6 +2104,117 @@ dialerRouter.post(
       });
 
       res.status(201).json({ success: true, data: summary });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dialerRouter.post(
+  '/calls/:id/post-call-followup',
+  requirePermission('inbox:reply'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { organizationId, workspaceId } = req.tenant!;
+      if (!workspaceId) throw new AppError(400, 'WORKSPACE_REQUIRED', 'X-Workspace-Id header is required.');
+
+      const result = await generatePostCallFollowUp({
+        organizationId,
+        workspaceId,
+        callSessionId: String(req.params.id),
+        actorUserId: req.auth!.userId,
+      });
+
+      res.status(201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// ── Local WebRTC Softphone Call History Recording (Tenant-Isolated) ──────────
+
+dialerRouter.post(
+  '/calls/webrtc-log',
+  requirePermission('leads:write'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { organizationId, workspaceId } = req.tenant!;
+      if (!workspaceId) throw new AppError(400, 'WORKSPACE_REQUIRED', 'X-Workspace-Id header is required.');
+
+      const input = z
+        .object({
+          direction: z.enum(['OUTBOUND', 'INBOUND']).default('OUTBOUND'),
+          fromNumber: z.string().trim().min(1).max(64),
+          toNumber: z.string().trim().min(1).max(64),
+          extension: z.string().trim().min(1).max(32).default('1001'),
+        })
+        .parse(req.body);
+
+      const session = await prisma.callSession.create({
+        data: {
+          organizationId,
+          workspaceId,
+          userId: req.auth!.userId,
+          direction: input.direction,
+          mode: 'MANUAL',
+          fromNumber: input.fromNumber,
+          toNumber: input.toNumber,
+          status: 'RINGING',
+          startedAt: new Date(),
+          metadataJson: {
+            source: 'webrtc_local',
+            extension: input.extension,
+            pstnEnabled: false,
+          },
+        },
+      });
+
+      res.status(201).json({ success: true, data: session });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+dialerRouter.patch(
+  '/calls/:id/webrtc-complete',
+  requirePermission('leads:write'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { organizationId, workspaceId } = req.tenant!;
+      if (!workspaceId) throw new AppError(400, 'WORKSPACE_REQUIRED', 'X-Workspace-Id header is required.');
+
+      const input = z
+        .object({
+          status: z.enum(['COMPLETED', 'FAILED', 'CANCELLED', 'BUSY', 'NO_ANSWER']).default('COMPLETED'),
+          durationSec: z.coerce.number().int().min(0).max(86_400).default(0),
+          answered: z.boolean().default(false),
+          failureReason: z.string().trim().max(240).optional(),
+        })
+        .parse(req.body ?? {});
+
+      const existing = await prisma.callSession.findFirst({
+        where: { id: String(req.params.id), organizationId, workspaceId },
+      });
+      if (!existing) throw new NotFoundError('CallSession');
+
+      const now = new Date();
+      const updated = await prisma.callSession.update({
+        where: { id: existing.id },
+        data: {
+          status: input.status,
+          answeredAt: input.answered
+            ? new Date(now.getTime() - input.durationSec * 1000)
+            : existing.answeredAt,
+          endedAt: now,
+          durationSec: input.durationSec,
+          billableSec: 0,
+          failureReason: input.failureReason ?? null,
+        },
+      });
+
+      res.json({ success: true, data: updated });
     } catch (err) {
       next(err);
     }

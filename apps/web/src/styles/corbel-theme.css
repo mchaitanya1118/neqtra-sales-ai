@@ -61,6 +61,12 @@
 }
 
 .cb-scope[data-palette='sage'] {
+  --cb-bg: #eef3ee;
+  --cb-text: #162b22;
+  --cb-muted: #445e53;
+  --cb-faint: #5c7569;
+  --cb-pill: #234a3a;
+  --cb-on-pill: #f3f7f5;
   --cb-mesh-a: rgba(207, 227, 200, 0.5);
   --cb-mesh-b: rgba(230, 226, 198, 0.42);
   --cb-mesh-c: rgba(201, 226, 214, 0.48);
@@ -88,6 +94,12 @@
 }
 
 .cb-scope[data-palette='ocean'] {
+  --cb-bg: #eaf2f8;
+  --cb-text: #122a3d;
+  --cb-muted: #455e72;
+  --cb-faint: #5e788c;
+  --cb-pill: #173f5f;
+  --cb-on-pill: #f2f7fb;
   --cb-mesh-a: rgba(180, 211, 239, 0.52);
   --cb-mesh-b: rgba(182, 226, 230, 0.45);
   --cb-mesh-c: rgba(207, 224, 243, 0.45);

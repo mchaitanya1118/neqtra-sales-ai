@@ -12,6 +12,7 @@ import { recordActivityEvent } from '../../lib/activity.js';
 import { sanitizeCsvCell } from '../../lib/csv.js';
 import { realtimeBus } from '../../lib/realtime.js';
 import { notifyMembers } from '../notifications/notify.js';
+import { enrichLeadCompany } from './enrichment.service.js';
 
 const leadAssigned = (lead: {
   id: string;
@@ -693,6 +694,31 @@ leadsRouter.get(
       });
       if (!lead) throw new NotFoundError('Lead');
       res.json({ success: true, data: lead });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+leadsRouter.post(
+  '/:id/enrich',
+  requirePermission('leads:write'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const input = z
+        .object({
+          websiteUrl: z.string().trim().max(300).optional(),
+        })
+        .parse(req.body ?? {});
+      const brief = await enrichLeadCompany({
+        organizationId: req.tenant!.organizationId,
+        workspaceId,
+        leadId: String(req.params.id),
+        actorId: req.auth!.userId,
+        websiteUrl: input.websiteUrl,
+      });
+      res.json({ success: true, data: brief });
     } catch (err) {
       next(err);
     }

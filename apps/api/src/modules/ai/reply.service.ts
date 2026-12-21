@@ -3,6 +3,7 @@ import { NotFoundError } from '@neqtra/shared';
 import { rankKnowledgeChunks } from '@neqtra/ai-engine';
 import { resolveNotifications } from '../notifications/notify.js';
 import { getBookingContext, type MeetingProposal } from '../meetings/booking.service.js';
+import { autoAdvanceLeadStageForIntent } from '../pipelines/deal-progression.js';
 import {
   enforceAgentLimits,
   enforceAIUsageBudget,
@@ -23,6 +24,8 @@ export interface ComposeReplyInput {
   activeAgentOnly?: boolean;
   modifier?: Parameters<Engine['generateReply']>[0]['modifier'];
   targetLanguage?: string;
+  /** Additional task-specific instructions appended to the system prompt (e.g. Smart Bump). */
+  extraInstructions?: string;
   /** Return true to stop after classification, before paying for a reply. */
   skipReply?: (result: Pick<Classified, 'classification' | 'safety'>) => boolean;
 }
@@ -149,6 +152,14 @@ export async function composeReply(input: ComposeReplyInput) {
         confidence: leadScore.confidence,
       },
     });
+    // Auto-advance deal stage forward on high-confidence buying or meeting intent
+    await autoAdvanceLeadStageForIntent({
+      organizationId: conversation.organizationId,
+      workspaceId: conversation.workspaceId,
+      leadId: linkedLead.id,
+      intent: classification.intent,
+      confidence: classification.confidence,
+    }).catch(() => {});
   }
 
   const recordUsage = (
@@ -232,12 +243,26 @@ export async function composeReply(input: ComposeReplyInput) {
         }
       : undefined,
   });
+  const brief =
+    linkedLead?.customFields &&
+    typeof linkedLead.customFields === 'object' &&
+    !Array.isArray(linkedLead.customFields)
+      ? ((linkedLead.customFields as Record<string, unknown>).aiEnrichmentBrief as
+          | { companyName?: string; industry?: string; companySummary?: string; valueProposition?: string }
+          | undefined)
+      : undefined;
+  const briefContext = brief?.companySummary
+    ? `Company research context for ${brief.companyName ?? conversation.contact.company ?? 'this prospect'} (${brief.industry ?? 'B2B'}): ${brief.companySummary}${brief.valueProposition ? ` Positioning: ${brief.valueProposition}.` : ''}`
+    : undefined;
+
   const { reply, completion: repComp } = await engine.generateReply({
     config: runtime,
     systemInstructions: [
       agent?.configuration?.systemInstructions ??
         'You are a helpful B2B sales specialist. Only use approved company knowledge.',
+      briefContext,
       booking?.instructions,
+      input.extraInstructions,
     ]
       .filter(Boolean)
       .join('\n\n'),

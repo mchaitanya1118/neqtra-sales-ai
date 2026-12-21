@@ -208,7 +208,11 @@
 }
 
 .app-corbel-shell main > div > div:first-child:not([data-corbel-hero]):has(> h1, > div > h1) p {
-  color: rgba(243, 247, 248, 0.78);
+  color: rgba(243, 247, 248, 0.8);
+}
+
+.app-corbel-shell main > div > div:first-child:not([data-corbel-hero]):has(> h1, > div > h1) h1 svg {
+  color: rgba(255, 255, 255, 0.92);
 }
 
 .app-corbel-shell main > div > div:first-child:not([data-corbel-hero]):has(> h1, > div > h1) button[class*='bg-[var(--cb-pill'],
@@ -229,10 +233,42 @@
 .app-corbel-shell main .rounded-xl.border.bg-white,
 .app-corbel-shell main .rounded-2xl.border.bg-white {
   border-radius: 1.375rem;
-  background-color: rgba(255, 255, 255, 0.8);
+  background-color: rgba(255, 255, 255, 0.82);
   backdrop-filter: blur(10px);
   border-color: var(--cb-line, rgba(20, 32, 42, 0.09));
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.78) inset, 0 18px 36px -28px rgba(28, 60, 82, 0.22);
+}
+
+/* Uniform Corbel tables across all customer workspace pages */
+.app-corbel-shell main table thead tr {
+  background-color: var(--cb-well, rgba(20, 32, 42, 0.05));
+  border-bottom-color: var(--cb-line, rgba(20, 32, 42, 0.09));
+}
+
+.app-corbel-shell main table thead th {
+  color: var(--cb-muted, #4c5a65);
+  font-weight: 600;
+}
+
+.app-corbel-shell main table tbody tr {
+  border-color: var(--cb-line, rgba(20, 32, 42, 0.07));
+  transition: background-color 140ms ease;
+}
+
+.app-corbel-shell main table tbody tr:hover {
+  background-color: rgba(255, 255, 255, 0.65);
+}
+
+/* Smooth Corbel form inputs & selects */
+.app-corbel-shell main input[type='text'],
+.app-corbel-shell main input[type='email'],
+.app-corbel-shell main input[type='password'],
+.app-corbel-shell main input[type='number'],
+.app-corbel-shell main input[type='search'],
+.app-corbel-shell main select,
+.app-corbel-shell main textarea {
+  border-color: var(--cb-line-2, rgba(20, 32, 42, 0.14));
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 
 .app-corbel-shell main input[type='text']:focus,

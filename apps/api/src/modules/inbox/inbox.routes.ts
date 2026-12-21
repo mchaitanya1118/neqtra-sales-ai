@@ -19,9 +19,11 @@ import { recordActivityEvent } from '../../lib/activity.js';
 import { sendHumanMessage } from '../messaging/human-send.js';
 import { realtimeBus } from '../../lib/realtime.js';
 import { notifyMembers } from '../notifications/notify.js';
-import { expirePendingDrafts } from '../ai/reply.service.js';
+import { composeReply, expirePendingDrafts, queueForApproval } from '../ai/reply.service.js';
 import { actionForMove, allowsChanges, pushToGmail } from './gmail-push.js';
 import { getAutoReplyStatus } from './auto-reply.js';
+import { getWorkspaceDeliverability } from './deliverability.js';
+import { escalateSlaConversation, getWorkspaceSlaAlerts } from './sla.service.js';
 import {
   decideFolder,
   folderWhere,
@@ -384,6 +386,207 @@ inboxRouter.get(
                 ? 'live'
                 : 'delayed',
         })),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/conversations/mailboxes/deliverability
+ * Live DNS SPF/DKIM/DMARC/MX check + 30-day outbound delivery health for connected mailboxes.
+ */
+inboxRouter.get(
+  '/mailboxes/deliverability',
+  requirePermission('inbox:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const report = await getWorkspaceDeliverability(req.tenant!.organizationId, workspaceId);
+      res.json({ success: true, data: report });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/conversations/stalled
+ * Detects ghosted leads: open inbox threads whose last message was OUTBOUND >= N days ago
+ * with no reply and no pending approval draft.
+ */
+inboxRouter.get(
+  '/stalled',
+  requirePermission('inbox:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const rawDays = Number(req.query.days ?? 3);
+      const days = Number.isFinite(rawDays) ? Math.max(1, Math.min(60, Math.round(rawDays))) : 3;
+      const cutoff = new Date(Date.now() - days * 86_400_000);
+
+      const pendingApprovals = await prisma.approvalRequest.findMany({
+        where: {
+          organizationId: req.tenant!.organizationId,
+          workspaceId,
+          status: 'PENDING',
+        },
+        select: { conversationId: true },
+      });
+      const pendingConvIds = pendingApprovals.map((a) => a.conversationId);
+
+      const candidates = await prisma.conversation.findMany({
+        where: {
+          organizationId: req.tenant!.organizationId,
+          workspaceId,
+          folder: 'INBOX',
+          status: { in: ['OPEN', 'WAITING_FOR_CUSTOMER', 'FOLLOW_UP_REQUIRED'] },
+          lastMessageAt: { lte: cutoff },
+          contact: { optedOut: false, deletedAt: null },
+          ...(pendingConvIds.length ? { id: { notIn: pendingConvIds } } : {}),
+        },
+        include: {
+          contact: {
+            select: { id: true, firstName: true, lastName: true, email: true, company: true },
+          },
+          messages: {
+            where: { deliveryStatus: { notIn: ['DRAFT', 'QUEUED', 'FAILED', 'BOUNCED'] } },
+            orderBy: { sentAt: 'desc' },
+            take: 1,
+            select: { direction: true, sentAt: true, bodyText: true },
+          },
+        },
+        orderBy: { lastMessageAt: 'asc' },
+        take: 60,
+      });
+
+      const nowMs = Date.now();
+      const stalled = candidates
+        .filter((c) => c.messages[0]?.direction === 'OUTBOUND')
+        .slice(0, 25)
+        .map((c) => {
+          const lastAt = c.messages[0]?.sentAt ?? c.lastMessageAt ?? c.createdAt;
+          const daysSinceOutbound = Math.max(1, Math.floor((nowMs - lastAt.getTime()) / 86_400_000));
+          return {
+            id: c.id,
+            subject: c.subject,
+            channel: c.channel,
+            status: c.status,
+            lastMessageAt: lastAt.toISOString(),
+            daysSinceOutbound,
+            lastOutboundSnippet: (c.messages[0]?.bodyText ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
+            contact: c.contact,
+          };
+        });
+
+      res.json({ success: true, data: { daysThreshold: days, count: stalled.length, items: stalled } });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/conversations/sla-alerts?minutes=15
+ * Speed-to-Lead SLA tracker for unworked inbound leads waiting beyond the response target.
+ */
+inboxRouter.get(
+  '/sla-alerts',
+  requirePermission('inbox:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const rawMinutes = Number(req.query.minutes ?? 15);
+      const minutes = Number.isFinite(rawMinutes) ? rawMinutes : 15;
+      const report = await getWorkspaceSlaAlerts(req.tenant!.organizationId, workspaceId, minutes);
+      res.json({ success: true, data: report });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/conversations/:id/sla-escalate
+ * Escalates an SLA-breached inbound conversation to URGENT and alerts workspace members.
+ */
+inboxRouter.post(
+  '/:id/sla-escalate',
+  requirePermission('inbox:reply'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const updated = await escalateSlaConversation({
+        organizationId: req.tenant!.organizationId,
+        workspaceId,
+        conversationId: String(req.params.id),
+        actorUserId: req.auth!.userId,
+      });
+      res.json({ success: true, data: updated });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/conversations/:id/smart-bump
+ * Generates a contextual, non-pushy AI follow-up ("Smart Bump") for a stalled lead
+ * and queues it in the Approval Center so the rep stays in control.
+ */
+inboxRouter.post(
+  '/:id/smart-bump',
+  requirePermission('inbox:reply'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const conversationId = String(req.params.id);
+      const { conversation, agent, generated } = await composeReply({
+        organizationId: req.tenant!.organizationId,
+        conversationId,
+        userId: req.auth!.userId,
+        extraInstructions:
+          'This prospect has not replied to our previous message. Write a short, polite, non-pushy follow-up ("smart bump") under 80 words that adds a helpful angle or offers an easy yes/no next step. Avoid clichés like "just checking in" or "bumping this to the top".',
+      });
+      if (!generated) {
+        throw new AppError(400, 'SMART_BUMP_SKIPPED', 'Could not generate Smart Bump draft for this conversation.');
+      }
+
+      const approval = await queueForApproval({
+        organizationId: conversation.organizationId,
+        workspaceId: conversation.workspaceId,
+        conversationId: conversation.id,
+        agentId: agent?.id ?? null,
+        proposedReply: generated.reply,
+        proposal: generated.proposal,
+      });
+      await generated.recordExecution('SMART_BUMP_QUEUED');
+
+      await recordActivityEvent({
+        organizationId: req.tenant!.organizationId,
+        workspaceId,
+        actorId: req.auth!.userId,
+        conversationId: conversation.id,
+        contactId: conversation.contactId,
+        eventType: 'FOLLOW_UP_CREATED',
+        title: `Queued AI Smart Bump for ${conversation.contact.firstName} ${conversation.contact.lastName ?? ''}`.trim(),
+      });
+
+      realtimeBus.emit(
+        req.tenant!.organizationId,
+        'conversation.updated',
+        { conversationId: conversation.id, action: 'smart_bump' },
+        workspaceId
+      );
+
+      res.status(201).json({
+        success: true,
+        data: {
+          conversationId: conversation.id,
+          approvalId: approval.id,
+          draft: generated.reply,
+        },
       });
     } catch (err) {
       next(err);
