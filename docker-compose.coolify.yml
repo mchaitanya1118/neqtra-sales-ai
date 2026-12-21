@@ -46,10 +46,10 @@ services:
       ASTERISK_EXTERNAL_IP: ${VPS_PUBLIC_IP:?Set VPS_PUBLIC_IP to your Hostinger VPS public IPv4}
       SIP_TEST_1001_PASSWORD: ${SIP_TEST_1001_PASSWORD:?Set SIP_TEST_1001_PASSWORD in Coolify env}
       SIP_TEST_1002_PASSWORD: ${SIP_TEST_1002_PASSWORD:?Set SIP_TEST_1002_PASSWORD in Coolify env}
-      VOBIZ_TRUNK_HOST: ${VOBIZ_TRUNK_HOST:-disabled.invalid}
+      VOBIZ_TRUNK_HOST: ${VOBIZ_TRUNK_HOST:-ff027bd4.sip.vobiz.ai}
       VOBIZ_TRUNK_USER: ${VOBIZ_TRUNK_USER:-unconfigured}
       VOBIZ_TRUNK_PASSWORD: ${VOBIZ_TRUNK_PASSWORD:-unconfigured}
-      VOBIZ_CALLER_ID: ${VOBIZ_CALLER_ID:-+10000000000}
+      VOBIZ_CALLER_ID: ${VOBIZ_CALLER_ID:-+917965864419}
     ports:
       - "5060:5060/udp"
       - "5060:5060/tcp"
@@ -107,9 +107,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: 4000
-      APP_URL: ${APP_URL:?Set APP_URL e.g. https://app.yourdomain.com}
-      API_URL: ${API_URL:-${APP_URL}}
-      CORS_ORIGINS: ${CORS_ORIGINS:-${APP_URL}}
+      APP_URL: ${APP_URL:-https://neqtra.com}
+      API_URL: ${API_URL:-https://neqtra.com}
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://neqtra.com,https://www.neqtra.com}
       DATABASE_URL: postgresql://${POSTGRES_USER:-neqtra}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-neqtra_ai}?schema=public
       REDIS_URL: redis://redis:6379
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
@@ -128,7 +128,7 @@ services:
       ASTERISK_ARI_PASSWORD: ${ASTERISK_ARI_PASSWORD}
       ASTERISK_ARI_APP: ${ASTERISK_ARI_APP:-neqtra-dialer}
       SIP_DOMAIN: ${SIP_DOMAIN:-neqtra.local}
-      SIP_WS_PUBLIC_URL: ${SIP_WS_PUBLIC_URL:?Set e.g. wss://app.yourdomain.com/ws}
+      SIP_WS_PUBLIC_URL: ${SIP_WS_PUBLIC_URL:-wss://neqtra.com/ws}
       SIP_TEST_1001_PASSWORD: ${SIP_TEST_1001_PASSWORD}
       SIP_TEST_1002_PASSWORD: ${SIP_TEST_1002_PASSWORD}
       TURN_REALM: ${TURN_REALM:-neqtra.local}
@@ -136,9 +136,9 @@ services:
       TURN_CREDENTIAL_TTL_SEC: ${TURN_CREDENTIAL_TTL_SEC:-3600}
       TURN_URLS: stun:${VPS_PUBLIC_IP}:3478,turn:${VPS_PUBLIC_IP}:3478?transport=udp,turn:${VPS_PUBLIC_IP}:3478?transport=tcp
       # Dograh AI Voice
-      DOGRAH_API_URL: ${DOGRAH_API_URL:-}
+      DOGRAH_API_URL: ${DOGRAH_API_URL:-https://voice-api.neqtra.com}
       DOGRAH_API_KEY: ${DOGRAH_API_KEY:-}
-      DOGRAH_UI_URL: ${DOGRAH_UI_URL:-}
+      DOGRAH_UI_URL: ${DOGRAH_UI_URL:-https://voice.neqtra.com}
       # OAuth / Billing / Storage (optional — fill as needed in Coolify)
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
@@ -164,6 +164,8 @@ services:
       args:
         VITE_API_URL: /api/v1
     restart: unless-stopped
+    environment:
+      - SERVICE_FQDN_WEB_80=https://neqtra.com
     depends_on:
       api:
         condition: service_healthy
