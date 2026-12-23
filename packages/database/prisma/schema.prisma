@@ -73,6 +73,12 @@ enum AgentStatus {
   ARCHIVED
 }
 
+enum AgentScope {
+  WORKSPACE
+  TRIGGER_KEYWORDS
+  SENDERS
+}
+
 enum IntegrationProvider {
   GMAIL
   OUTLOOK
@@ -658,8 +664,13 @@ model AgentConfiguration {
   communicationStyle String   @default("professional")
   tone               String   @default("professional")
   supportedLanguages String[] @default(["en"])
-  connectedChannels  String[] @default([])
-  temperature        Float    @default(0.3)
+  connectedChannels  String[]   @default([])
+  scopeType          AgentScope @default(WORKSPACE)
+  triggerKeywords    String[]   @default([])
+  keywordMatchMode   String     @default("any")
+  senderEmails       String[]   @default([])
+  priority           Int        @default(100)
+  temperature        Float      @default(0.3)
   maxOutputTokens    Int      @default(800)
   maxMessageLength   Int      @default(1500)
   fallbackModelKey   String?

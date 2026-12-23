@@ -8,6 +8,13 @@ import { realtimeBus } from './lib/realtime.js';
 import { closeRedisConnections } from './lib/redis.js';
 import { registerDistributedRateLimiter } from './lib/redis-rate-limit.js';
 import { startDurableWorker, stopDurableWorker } from './workers/scheduler.js';
+import { captureError, flushSentry, initSentry } from './lib/sentry.js';
+
+initSentry('api');
+process.on('unhandledRejection', (reason) => {
+  logger.error({ err: reason }, 'Unhandled promise rejection');
+  captureError(reason, { kind: 'unhandledRejection' });
+});
 
 const app = createApp();
 startMailboxPolling();
@@ -31,6 +38,7 @@ async function shutdown(signal: string) {
   await stopDurableWorker();
   await realtimeBus.shutdown();
   await closeRedisConnections();
+  await flushSentry();
   server.close(() => {
     process.exit(0);
   });

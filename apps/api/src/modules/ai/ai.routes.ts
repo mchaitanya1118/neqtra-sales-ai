@@ -5,7 +5,6 @@ import { AppError, ForbiddenError, NotFoundError, encryptSecret } from '@neqtra/
 import { hasPermission, type Permission } from '@neqtra/types';
 import {
   DEFAULT_AGENT_TEMPLATES,
-  rankKnowledgeChunks,
   evaluateMessageSafety,
 } from '@neqtra/ai-engine';
 import { env } from '../../config/env.js';
@@ -16,6 +15,8 @@ import {
   requireTenantContext,
   type AuthenticatedRequest,
 } from '../../middleware/auth.js';
+import { routeAgentForWorkspace } from './agent-router.service.js';
+import { buildTwoAgentTrace } from './trace.service.js';
 import {
   enforceAgentLimits,
   enforceAIUsageBudget,
@@ -38,7 +39,10 @@ import { realtimeBus } from '../../lib/realtime.js';
 import { resolveNotifications } from '../notifications/notify.js';
 import { announceThreadChange, approveReply, reopenIfReviewed } from './approvals.js';
 import { composeReply, expirePendingDrafts, queueForApproval } from './reply.service.js';
+import { bookProposal, mayBookUnattended } from '../meetings/booking.service.js';
+import { markDetailsSent, meetingDetails } from '../meetings/details.js';
 import { processIncomingMessageLifecycle } from './agent-lifecycle.service.js';
+import { searchKnowledge } from '../knowledge/knowledge-search.service.js';
 
 export const aiRouter = Router();
 
@@ -411,6 +415,103 @@ aiRouter.get('/templates', requirePermission('agents:read'), (_req, res) => {
   res.json({ success: true, data: DEFAULT_AGENT_TEMPLATES });
 });
 
+/**
+ * Step 1 Wizard helper: Fetches a public company website (SSRF-guarded) and extracts
+ * companyName, whatCompanyDoes, and whatYouSell so users can auto-fill basics in 1 click.
+ */
+aiRouter.post(
+  '/fill-from-website',
+  requirePermission('agents:write'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const { url } = z
+        .object({
+          url: z
+            .string()
+            .trim()
+            .url()
+            .refine((u) => /^https?:\/\//i.test(u), 'URL must start with http:// or https://'),
+        })
+        .parse(req.body);
+
+      await assertSafeExternalUrl(url);
+
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'NeqtraAI-WebsiteReader/1.0 (+https://neqtra.com)',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
+        },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) {
+        throw new AppError(422, 'WEBSITE_FETCH_FAILED', `Website returned HTTP ${response.status}`);
+      }
+      const html = (await response.text()).slice(0, 180_000);
+      const decode = (s: string) =>
+        s
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#39;|&apos;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+      const pickMeta = (name: string) => {
+        const m =
+          html.match(new RegExp(`<meta[^>]+(?:name|property)=["']${name}["'][^>]+content=["']([^"']+)["']`, 'i')) ||
+          html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["']${name}["']`, 'i'));
+        return m?.[1] ? decode(m[1]) : '';
+      };
+
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const rawTitle = titleMatch?.[1] ? decode(titleMatch[1]) : '';
+      const ogSite = pickMeta('og:site_name');
+      const ogTitle = pickMeta('og:title');
+      const metaDesc = pickMeta('description') || pickMeta('og:description');
+      const h1Match = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      const h1 = h1Match?.[1] ? decode(h1Match[1].replace(/<[^>]+>/g, ' ')) : '';
+
+      const hostName = new URL(url).hostname.replace(/^www\./i, '').split('.')[0] ?? '';
+      const fallbackCompany = hostName
+        ? hostName.charAt(0).toUpperCase() + hostName.slice(1)
+        : 'Company';
+      const companyName =
+        ogSite ||
+        (rawTitle ? rawTitle.split(/[|\-–—:]/)[0].trim() : '') ||
+        (ogTitle ? ogTitle.split(/[|\-–—:]/)[0].trim() : '') ||
+        fallbackCompany;
+
+      const bodyText = decode(
+        html
+          .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+          .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+      ).slice(0, 1200);
+
+      const whatCompanyDoes = metaDesc || h1 || bodyText.slice(0, 260);
+      const whatYouSell =
+        h1 && metaDesc && h1.toLowerCase() !== metaDesc.toLowerCase()
+          ? `${h1}. ${metaDesc}`.slice(0, 400)
+          : (metaDesc || bodyText.slice(0, 300));
+
+      res.json({
+        success: true,
+        data: {
+          companyName: companyName.slice(0, 100),
+          whatCompanyDoes: whatCompanyDoes.slice(0, 500),
+          whatYouSell: whatYouSell.slice(0, 500),
+          sourceUrl: url,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 aiRouter.get(
   '/agents',
   requirePermission('agents:read'),
@@ -464,6 +565,11 @@ aiRouter.post(
           tone: z.string().default('professional'),
           supportedLanguages: z.array(z.string()).default(['en']),
           connectedChannels: z.array(z.string()).default(['email']),
+          scopeType: z.enum(['WORKSPACE', 'TRIGGER_KEYWORDS', 'SENDERS']).default('WORKSPACE'),
+          triggerKeywords: z.array(z.string().trim().min(1).max(120)).max(50).default([]),
+          keywordMatchMode: z.enum(['any', 'all']).default('any'),
+          senderEmails: z.array(z.string().trim().min(1).max(200)).max(100).default([]),
+          priority: z.coerce.number().int().min(1).max(1000).default(100),
           temperature: z.coerce.number().min(0).max(2).default(0.3),
           maxOutputTokens: z.coerce.number().int().min(100).max(4096).default(800),
           maxMessageLength: z.coerce.number().int().min(100).max(5000).default(1500),
@@ -501,6 +607,11 @@ aiRouter.post(
                 tone: input.tone,
                 supportedLanguages: input.supportedLanguages,
                 connectedChannels: input.connectedChannels,
+                scopeType: input.scopeType,
+                triggerKeywords: input.triggerKeywords,
+                keywordMatchMode: input.keywordMatchMode,
+                senderEmails: input.senderEmails,
+                priority: input.priority,
                 temperature: input.temperature,
                 maxOutputTokens: input.maxOutputTokens,
                 maxMessageLength: input.maxMessageLength,
@@ -537,6 +648,62 @@ aiRouter.post(
       });
 
       res.status(201).json({ success: true, data: agent });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/ai/agents/route-preview — Dry-run the Multi-Agent Scope & Routing Engine
+ * Returns which agent wins (SENDERS -> TRIGGER_KEYWORDS -> WORKSPACE) and which rule matched.
+ */
+aiRouter.post(
+  '/agents/route-preview',
+  requirePermission('agents:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const input = z
+        .object({
+          channel: z.string().trim().default('email'),
+          subject: z.string().max(500).optional().nullable(),
+          bodyText: z.string().max(10000).optional().nullable(),
+          fromEmail: z.string().max(255).optional().nullable(),
+          toEmail: z.string().max(255).optional().nullable(),
+          mailboxEmail: z.string().max(255).optional().nullable(),
+          mailboxId: z.string().max(120).optional().nullable(),
+          activeOnly: z.boolean().default(false),
+        })
+        .parse(req.body ?? {});
+
+      const result = await routeAgentForWorkspace({
+        workspaceId,
+        organizationId: req.tenant!.organizationId,
+        channel: input.channel,
+        activeOnly: input.activeOnly,
+        routingContext: {
+          channel: input.channel,
+          subject: input.subject,
+          bodyText: input.bodyText,
+          fromEmail: input.fromEmail,
+          toEmail: input.toEmail,
+          mailboxEmail: input.mailboxEmail,
+          mailboxId: input.mailboxId,
+        },
+      });
+
+      res.json({
+        success: true,
+        data: {
+          agentId: result.agent?.id ?? null,
+          agentName: result.agent?.name ?? null,
+          agentStatus: result.agent?.status ?? null,
+          matchedScope: result.matchedScope,
+          matchedRule: result.matchedRule,
+          evaluatedCount: result.evaluatedCount,
+        },
+      });
     } catch (err) {
       next(err);
     }
@@ -600,6 +767,11 @@ aiRouter.patch(
           tone: z.string().optional(),
           supportedLanguages: z.array(z.string()).optional(),
           connectedChannels: z.array(z.string()).optional(),
+          scopeType: z.enum(['WORKSPACE', 'TRIGGER_KEYWORDS', 'SENDERS']).optional(),
+          triggerKeywords: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+          keywordMatchMode: z.enum(['any', 'all']).optional(),
+          senderEmails: z.array(z.string().trim().min(1).max(200)).max(100).optional(),
+          priority: z.coerce.number().int().min(1).max(1000).optional(),
           temperature: z.coerce.number().min(0).max(2).optional(),
           maxOutputTokens: z.coerce.number().int().min(100).max(4096).optional(),
           maxDailyActions: z.coerce.number().int().min(1).max(5000).optional(),
@@ -633,6 +805,11 @@ aiRouter.patch(
                 tone: input.tone,
                 supportedLanguages: input.supportedLanguages,
                 connectedChannels: input.connectedChannels,
+                scopeType: input.scopeType,
+                triggerKeywords: input.triggerKeywords,
+                keywordMatchMode: input.keywordMatchMode,
+                senderEmails: input.senderEmails,
+                priority: input.priority,
                 temperature: input.temperature,
                 maxOutputTokens: input.maxOutputTokens,
                 maxDailyActions: input.maxDailyActions,
@@ -756,26 +933,12 @@ aiRouter.post(
           });
 
           // Retrieve tenant-isolated approved knowledge chunks
-          const chunks = await prisma.knowledgeChunk.findMany({
-            where: {
-              organizationId: agent.organizationId,
-              document: { workspaceId: agent.workspaceId, status: 'READY' },
-            },
-            include: { document: { select: { id: true, title: true } } },
-            take: 120,
+          const citations = await searchKnowledge({
+            organizationId: agent.organizationId,
+            workspaceId: agent.workspaceId,
+            query: input.message,
+            topK: 4,
           });
-
-          const citations = rankKnowledgeChunks(
-            input.message,
-            chunks.map((c) => ({
-              documentId: c.document.id,
-              documentTitle: c.document.title,
-              chunkIndex: c.chunkIndex,
-              content: c.content,
-              embedding: Array.isArray(c.embeddingJson) ? (c.embeddingJson as number[]) : null,
-            })),
-            4
-          );
 
           const engine = getAIEngine();
           const confidenceThreshold = agent.policies[0]?.confidenceThreshold ?? 0.75;
@@ -1024,6 +1187,11 @@ aiRouter.post(
                       tone: source.configuration.tone,
                       supportedLanguages: source.configuration.supportedLanguages,
                       connectedChannels: source.configuration.connectedChannels,
+                      scopeType: source.configuration.scopeType,
+                      triggerKeywords: source.configuration.triggerKeywords,
+                      keywordMatchMode: source.configuration.keywordMatchMode,
+                      senderEmails: source.configuration.senderEmails,
+                      priority: source.configuration.priority,
                       temperature: source.configuration.temperature,
                       maxOutputTokens: source.configuration.maxOutputTokens,
                       maxMessageLength: source.configuration.maxMessageLength,
@@ -1266,7 +1434,7 @@ aiRouter.post(
           organizationId: req.tenant!.organizationId,
           userId: req.auth!.userId,
         });
-      const { reply, draft, citations, recordExecution, proposal } = generated!;
+      const { reply, draft, citations, recordExecution, buildTrace, proposal } = generated!;
 
       // Execution Mode Governance (SUGGEST_ONLY | APPROVAL_REQUIRED | AUTONOMOUS)
       const mode = agent?.executionMode ?? 'APPROVAL_REQUIRED';
@@ -1279,15 +1447,34 @@ aiRouter.post(
         where: { id: conversation.id },
         select: { status: true, assignedToId: true },
       });
-      // Someone is looking at this draft, so a booking always waits for their OK
-      const mayAutoSend =
-        !proposal &&
+      // Autonomous agents can book and send confirmation replies automatically when agentBooking === 'AUTO'
+      let finalReply = reply;
+      let bookedMeetingId: string | null = null;
+      let mayAutoSend =
         now?.status !== 'CLOSED' &&
         !now?.assignedToId &&
         mode === 'AUTONOMOUS' &&
         safety.safeToAutoSend &&
         Boolean(agent?.policies[0]?.allowlistedTools.includes('send_email')) &&
-        !conversation.contact.optedOut;
+        !conversation.contact.optedOut &&
+        (!proposal || (await mayBookUnattended(conversation.workspaceId)));
+
+      if (mayAutoSend && proposal) {
+        try {
+          const booked = await bookProposal({
+            proposal,
+            conversation,
+            idempotencyKey: `ai_reply_meeting_${draft.id}`,
+            actorId: null,
+          });
+          bookedMeetingId = booked.id;
+          const details = await meetingDetails(booked);
+          if (details) finalReply = `${finalReply}\n\n${details}`;
+        } catch {
+          mayAutoSend = false;
+        }
+      }
+
       if (mayAutoSend) {
         const dispatch = await getChannelAdapter(conversation.channel).sendMessage({
           organizationId: conversation.organizationId,
@@ -1295,13 +1482,14 @@ aiRouter.post(
           channel: conversation.channel,
           recipientAddress: conversation.contact.email,
           subject: conversation.subject ?? undefined,
-          bodyText: reply,
+          bodyText: finalReply,
           threadId: conversation.externalThreadId ?? undefined,
           conversationId: conversation.id,
           automated: true,
           idempotencyKey: `auto_${draft.id}`,
         });
         if (dispatch.delivered) {
+          if (bookedMeetingId) await markDetailsSent(bookedMeetingId).catch(() => {});
           await prisma.message.create({
             data: {
               organizationId: conversation.organizationId,
@@ -1310,7 +1498,7 @@ aiRouter.post(
               direction: 'OUTBOUND',
               recipientAddress: conversation.contact.email,
               providerName: dispatch.providerName,
-              bodyText: reply,
+              bodyText: finalReply,
               deliveryStatus: 'SENT',
               externalMessageId: dispatch.externalMessageId ?? null,
               idempotencyKey: `auto_${draft.id}`,
@@ -1355,6 +1543,7 @@ aiRouter.post(
           executionMode: mode,
           autonomousOutcome,
           approvalRequest,
+          trace: buildTrace(autonomousOutcome),
         },
       });
     } catch (err) {
@@ -1492,6 +1681,9 @@ aiRouter.get(
               orderBy: { createdAt: 'desc' },
               select: {
                 conversationId: true,
+                agentId: true,
+                agent: { select: { id: true, name: true } },
+                providerType: true,
                 modelKey: true,
                 latencyMs: true,
                 structuredOutput: true,
@@ -1541,6 +1733,11 @@ aiRouter.get(
 
         return {
           ...ap,
+          trace: buildTwoAgentTrace({
+            execution: exec,
+            draft,
+            fallbackAgent: ap.agent ? { id: ap.agent.id, name: ap.agent.name } : null,
+          }),
           explainability:
             out?.classification || out?.safety || citations.length > 0 || exec?.modelKey
               ? {
@@ -1841,24 +2038,11 @@ aiRouter.post(
         output = { noteId: note.id };
       } else if (tool.key === 'search_knowledge') {
         const query = String(body.input.query ?? '');
-        const chunks = await prisma.knowledgeChunk.findMany({
-          where: {
-            organizationId: req.tenant!.organizationId,
-            document: { workspaceId, status: 'READY' },
-          },
-          include: { document: { select: { id: true, title: true } } },
-          take: 100,
-        });
-        const citations = rankKnowledgeChunks(
+        const citations = await searchKnowledge({
+          organizationId: req.tenant!.organizationId,
+          workspaceId,
           query,
-          chunks.map((c) => ({
-            documentId: c.document.id,
-            documentTitle: c.document.title,
-            chunkIndex: c.chunkIndex,
-            content: c.content,
-            embedding: Array.isArray(c.embeddingJson) ? (c.embeddingJson as number[]) : null,
-          }))
-        );
+        });
         output = { citations };
       } else {
         throw new AppError(

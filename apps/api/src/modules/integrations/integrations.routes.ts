@@ -21,11 +21,18 @@ import {
 } from '@neqtra/integrations';
 import { env } from '../../config/env.js';
 import { resolveNotifications } from '../notifications/notify.js';
+import { handleSlackInteractiveAction } from '../notifications/slack-alerts.js';
 import { resolveFreshOAuthAccessToken } from '../../lib/oauth-refresh.js';
 import { recordActivityEvent } from '../../lib/activity.js';
 import { realtimeBus } from '../../lib/realtime.js';
 import { assertSafeExternalUrl } from '../../lib/ssrf.js';
 import { runIntegrationSync, SyncInProgressError } from './sync.service.js';
+import {
+  getOrCreateOutreachWebhookEndpoint,
+  ingestOutreachWebhookReply,
+  isSupportedOutreachProvider,
+} from './outreach-webhooks.service.js';
+import { getWorkspaceCrmStatus, pushContactToConnectedCrms } from './crm-sync.service.js';
 import { statusAfterCustomerReply } from '../ai/reply-policy.js';
 import {
   rejectDuringImpersonation,
@@ -522,6 +529,87 @@ async function handleInboundIntegrationWebhook(
   }
 }
 
+/**
+ * POST /api/v1/integrations/inbound/slack/interactive
+ * Signed Slack Block Kit interactivity webhook (Approve & Send / Reject buttons directly inside Slack).
+ */
+integrationsRouter.post(
+  '/inbound/slack/interactive',
+  async (req: Request & { rawBody?: Buffer }, res: Response, next: NextFunction) => {
+    try {
+      const rawBodyStr = req.rawBody ? req.rawBody.toString('utf8') : JSON.stringify(req.body ?? {});
+      const rawPayload =
+        typeof (req.body as { payload?: unknown })?.payload === 'string'
+          ? JSON.parse((req.body as { payload: string }).payload)
+          : req.body;
+
+      const payload = (rawPayload && typeof rawPayload === 'object' ? rawPayload : {}) as {
+        actions?: Array<{ action_id?: string; value?: string }>;
+        user?: { username?: string; name?: string };
+      };
+      const action = payload.actions?.[0];
+      if (!action?.action_id || !action?.value) {
+        res.status(200).json({ ok: true, ignored: true });
+        return;
+      }
+
+      const result = await handleSlackInteractiveAction({
+        actionId: action.action_id,
+        approvalId: action.value,
+        slackUserName: payload.user?.username ?? payload.user?.name,
+        rawBody: rawBodyStr,
+        timestampHeader:
+          typeof req.headers['x-slack-request-timestamp'] === 'string'
+            ? req.headers['x-slack-request-timestamp']
+            : undefined,
+        signatureHeader:
+          typeof req.headers['x-slack-signature'] === 'string'
+            ? req.headers['x-slack-signature']
+            : undefined,
+      });
+
+      res.status(200).json(result.slackResponse);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/integrations/inbound/outreach/:provider/:integrationId
+ * Public signed inbound webhook for all 15 Cold Email & LinkedIn outreach tools
+ * (Smartlead, Instantly, EmailBison, ManyReach, ReachInbox, PlusVibe, SendKit,
+ *  HeyReach, Prosp, SalesRobot, AimFox, Gelee, GetSales, ReactIn, Expandi).
+ */
+integrationsRouter.post(
+  '/inbound/outreach/:provider/:integrationId',
+  async (req: Request & { rawBody?: Buffer }, res: Response, next: NextFunction) => {
+    try {
+      const rawProvider = String(req.params.provider ?? '').trim().toLowerCase();
+      if (!isSupportedOutreachProvider(rawProvider)) {
+        throw new AppError(400, 'UNSUPPORTED_OUTREACH_PROVIDER', `Unsupported outreach webhook provider: ${rawProvider}`);
+      }
+      const integrationId = String(req.params.integrationId ?? '').trim();
+      const bodyObj = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+      const rawBody = req.rawBody ?? Buffer.from(JSON.stringify(bodyObj));
+      const querySecret = typeof req.query.secret === 'string' ? req.query.secret : undefined;
+
+      const result = await ingestOutreachWebhookReply({
+        provider: rawProvider,
+        integrationId,
+        rawBody,
+        body: bodyObj,
+        headers: req.headers as Record<string, string | string[] | undefined>,
+        querySecret,
+      });
+
+      res.status(200).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 integrationsRouter.post('/inbound/:provider/:integrationId', handleInboundIntegrationWebhook);
 integrationsRouter.post('/inbound/:provider', handleInboundIntegrationWebhook);
 
@@ -530,6 +618,91 @@ integrationsRouter.post('/inbound/:provider', handleInboundIntegrationWebhook);
 // ============================================================================
 
 integrationsRouter.use(requireAuth, requireTenantContext);
+
+/**
+ * POST /api/v1/integrations/outreach-webhook
+ * Provisions or returns a workspace's signed Inbound Webhook URL for any Cold Email or LinkedIn tool.
+ */
+integrationsRouter.post(
+  '/outreach-webhook',
+  requirePermission('integrations:manage'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const input = z
+        .object({
+          provider: z.string().trim().min(2).max(60),
+          apiKey: z.string().trim().max(500).optional(),
+        })
+        .parse(req.body ?? {});
+
+      const normalized = input.provider.toLowerCase();
+      if (!isSupportedOutreachProvider(normalized)) {
+        throw new AppError(400, 'UNSUPPORTED_OUTREACH_PROVIDER', `Unsupported outreach provider: ${input.provider}`);
+      }
+
+      const endpoint = await getOrCreateOutreachWebhookEndpoint({
+        organizationId: req.tenant!.organizationId,
+        workspaceId,
+        provider: normalized,
+        apiKey: input.apiKey,
+      });
+
+      res.status(201).json({ success: true, data: endpoint });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * GET /api/v1/integrations/crm/status
+ * Reports connected CRMs (HubSpot, Salesforce, Pipedrive, GoHighLevel) & synced contact counts.
+ */
+integrationsRouter.get(
+  '/crm/status',
+  requirePermission('integrations:read'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const status = await getWorkspaceCrmStatus(req.tenant!.organizationId, workspaceId);
+      res.json({ success: true, data: status });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/integrations/crm/push-contact
+ * Pushes a contact & its deal stage to all connected CRMs in the active workspace.
+ */
+integrationsRouter.post(
+  '/crm/push-contact',
+  requirePermission('integrations:manage'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const input = z
+        .object({
+          contactId: z.string().uuid(),
+          note: z.string().max(1000).optional(),
+        })
+        .parse(req.body ?? {});
+
+      const result = await pushContactToConnectedCrms({
+        organizationId: req.tenant!.organizationId,
+        workspaceId,
+        contactId: input.contactId,
+        note: input.note,
+        triggerEvent: 'manual.push',
+      });
+      res.json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
 
 integrationsRouter.get('/catalog', requirePermission('integrations:read'), (_req, res) => {
   res.json({

@@ -20,9 +20,14 @@ import { sendHumanMessage } from '../messaging/human-send.js';
 import { realtimeBus } from '../../lib/realtime.js';
 import { notifyMembers } from '../notifications/notify.js';
 import { composeReply, expirePendingDrafts, queueForApproval } from '../ai/reply.service.js';
+import { buildTwoAgentTrace } from '../ai/trace.service.js';
 import { actionForMove, allowsChanges, pushToGmail } from './gmail-push.js';
 import { getAutoReplyStatus } from './auto-reply.js';
 import { getWorkspaceDeliverability } from './deliverability.js';
+import {
+  getWorkspaceAutoFollowUpPolicy,
+  runQuietThreadFollowUpSweep,
+} from './quiet-followup.service.js';
 import { escalateSlaConversation, getWorkspaceSlaAlerts } from './sla.service.js';
 import {
   decideFolder,
@@ -97,8 +102,11 @@ inboxRouter.get(
   requirePermission('inbox:read'),
   async (req: AuthenticatedRequest, res, next) => {
     try {
+      const allWorkspaces = req.query.allWorkspaces === 'true' || req.query.allWorkspaces === '1';
       const workspaceId = await resolveWorkspaceId(req);
-      const scope = { organizationId: req.tenant!.organizationId, workspaceId };
+      const scope = allWorkspaces
+        ? { organizationId: req.tenant!.organizationId }
+        : { organizationId: req.tenant!.organizationId, workspaceId };
       const unreadFolders: InboxFolder[] = ['inbox', 'promotions', 'marketing', 'spam'];
       const queueFolders: InboxFolder[] = [
         'pending_approvals',
@@ -480,7 +488,42 @@ inboxRouter.get(
           };
         });
 
-      res.json({ success: true, data: { daysThreshold: days, count: stalled.length, items: stalled } });
+      const autoFollowUpPolicy = await getWorkspaceAutoFollowUpPolicy(workspaceId);
+      res.json({
+        success: true,
+        data: {
+          daysThreshold: days,
+          count: stalled.length,
+          autoFollowUpPolicy,
+          items: stalled,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+/**
+ * POST /api/v1/conversations/stalled/run-auto-followups
+ * Runs (or dry-runs) the Automated Quiet-Thread Follow-Up sweep for the active workspace.
+ */
+inboxRouter.post(
+  '/stalled/run-auto-followups',
+  requirePermission('inbox:reply'),
+  async (req: AuthenticatedRequest, res, next) => {
+    try {
+      const workspaceId = await resolveWorkspaceId(req);
+      const { dryRun } = z
+        .object({ dryRun: z.boolean().default(false) })
+        .parse(req.body ?? {});
+      const policy = await getWorkspaceAutoFollowUpPolicy(workspaceId);
+      const result = await runQuietThreadFollowUpSweep({
+        organizationId: req.tenant!.organizationId,
+        workspaceId,
+        dryRun,
+      });
+      res.json({ success: true, data: { policy, ...result } });
     } catch (err) {
       next(err);
     }
@@ -669,12 +712,21 @@ inboxRouter.get(
           reply: req.query.reply,
           within: req.query.within,
         });
+      const allWorkspaces = req.query.allWorkspaces === 'true' || req.query.allWorkspaces === '1';
+      const filterWorkspaceId =
+        typeof req.query.filterWorkspaceId === 'string' && req.query.filterWorkspaceId.trim()
+          ? req.query.filterWorkspaceId.trim()
+          : '';
       const page = Math.max(1, Number(req.query.page ?? 1) || 1);
       const limit = Math.min(100, Math.max(1, Number(req.query.limit ?? 30) || 30));
 
       const where: Prisma.ConversationWhereInput = {
         organizationId: req.tenant!.organizationId,
-        workspaceId,
+        ...(allWorkspaces
+          ? filterWorkspaceId
+            ? { workspaceId: filterWorkspaceId }
+            : {}
+          : { workspaceId }),
         ...(channel ? { channel } : {}),
         ...(status ? { status: status as ConversationStatus } : {}),
         ...(assignedToId
@@ -725,6 +777,7 @@ inboxRouter.get(
         prisma.conversation.findMany({
           where,
           include: {
+            workspace: { select: { id: true, name: true, slug: true } },
             contact: {
               include: {
                 leads: {
@@ -888,13 +941,15 @@ inboxRouter.get(
   requirePermission('inbox:read'),
   async (req: AuthenticatedRequest, res, next) => {
     try {
+      const allWorkspaces = req.query.allWorkspaces === 'true' || req.query.allWorkspaces === '1';
       const conversation = await prisma.conversation.findFirst({
         where: {
           id: String(req.params.id),
           organizationId: req.tenant!.organizationId,
-          ...(req.tenant!.workspaceId ? { workspaceId: req.tenant!.workspaceId } : {}),
+          ...(!allWorkspaces && req.tenant!.workspaceId ? { workspaceId: req.tenant!.workspaceId } : {}),
         },
         include: {
+          workspace: { select: { id: true, name: true, slug: true } },
           contact: {
             include: {
               leads: {
@@ -938,7 +993,43 @@ inboxRouter.get(
       if (!conversation) throw new NotFoundError('Conversation');
 
       const adapter = getChannelAdapter(conversation.channel);
-      const channelConnection = await adapter.checkConnection(conversation.workspaceId);
+      const [channelConnection, latestExecution, latestDraft] = await Promise.all([
+        adapter.checkConnection(conversation.workspaceId),
+        prisma.agentExecution.findFirst({
+          where: {
+            organizationId: conversation.organizationId,
+            conversationId: conversation.id,
+          },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            agentId: true,
+            agent: { select: { id: true, name: true } },
+            providerType: true,
+            modelKey: true,
+            latencyMs: true,
+            structuredOutput: true,
+            createdAt: true,
+          },
+        }),
+        prisma.aIReplyDraft.findFirst({
+          where: {
+            organizationId: conversation.organizationId,
+            conversationId: conversation.id,
+          },
+          orderBy: { createdAt: 'desc' },
+          select: {
+            agentId: true,
+            citations: true,
+            tone: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+
+      const aiTrace = buildTwoAgentTrace({
+        execution: latestExecution,
+        draft: latestDraft,
+      });
 
       res.json({
         success: true,
@@ -946,6 +1037,7 @@ inboxRouter.get(
           ...conversation,
           channelConnection,
           aiPreview: stage2DisabledAIStatus,
+          aiTrace,
         },
       });
     } catch (err) {
@@ -968,6 +1060,8 @@ inboxRouter.post(
         .object({
           bodyText: z.string().trim().min(1).max(10000),
           bodyHtml: z.string().max(20000).optional(),
+          cc: z.array(z.string().trim().email()).max(20).optional(),
+          bcc: z.array(z.string().trim().email()).max(20).optional(),
           direction: z.enum(['INBOUND', 'OUTBOUND']).default('OUTBOUND'),
           externalMessageId: z.string().trim().max(255).optional(),
           idempotencyKey: z.string().trim().max(128).optional(),
@@ -984,11 +1078,12 @@ inboxRouter.post(
         })
         .parse(req.body);
 
+      const allWorkspaces = req.query.allWorkspaces === 'true' || req.query.allWorkspaces === '1';
       const conversation = await prisma.conversation.findFirst({
         where: {
           id: String(req.params.id),
           organizationId: req.tenant!.organizationId,
-          ...(req.tenant!.workspaceId ? { workspaceId: req.tenant!.workspaceId } : {}),
+          ...(!allWorkspaces && req.tenant!.workspaceId ? { workspaceId: req.tenant!.workspaceId } : {}),
         },
         include: { contact: true },
       });
@@ -1004,6 +1099,8 @@ inboxRouter.post(
           senderUserId: req.auth!.userId,
           bodyText: input.bodyText,
           bodyHtml: input.bodyHtml,
+          cc: input.cc,
+          bcc: input.bcc,
           attachments: input.attachments,
           idempotencyKey: input.idempotencyKey,
         });

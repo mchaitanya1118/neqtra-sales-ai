@@ -1,6 +1,7 @@
 import { prisma } from '@neqtra/database';
 import { recordActivityEvent } from '../../lib/activity.js';
 import { realtimeBus } from '../../lib/realtime.js';
+import { pushContactToConnectedCrms } from '../integrations/crm-sync.service.js';
 
 export type DealHealthStatus = 'HEALTHY' | 'STALE' | 'AT_RISK' | 'CLOSED';
 
@@ -161,6 +162,16 @@ export async function autoAdvanceLeadStageForIntent(input: {
     { leadId: lead.id, stageId: target.id, autoAdvanced: true },
     input.workspaceId
   );
+
+  if (lead.contactId) {
+    void pushContactToConnectedCrms({
+      organizationId: input.organizationId,
+      workspaceId: input.workspaceId,
+      contactId: lead.contactId,
+      note: `AI advanced deal to "${target.name}" (${input.intent})`,
+      triggerEvent: 'lead.qualified',
+    }).catch(() => {});
+  }
 
   return { moved: true, fromStage: lead.stage?.name, toStage: target.name };
 }

@@ -37,6 +37,7 @@ import {
   History,
   Maximize2,
   Columns2,
+  PanelRight,
   Keyboard,
   RefreshCw,
   MoreHorizontal,
@@ -58,6 +59,8 @@ import { proposalTime, type MeetingProposal } from '../../lib/bookings';
 import { BookMeetingDialog } from '../../components/bookings/BookMeetingDialog';
 import { SavedViews } from '../../components/inbox/SavedViews';
 import { SlashSnippetsMenu } from '../../components/inbox/SlashSnippetsMenu';
+import { KeyboardShortcutsModal } from '../../components/inbox/KeyboardShortcutsModal';
+import { TwoAgentTraceCard, type TwoAgentTrace } from '../../components/inbox/TwoAgentTraceCard';
 import { LiveStatus, useMailboxes } from '../../components/inbox/LiveStatus';
 import { Button } from '../../components/ui/Button';
 import { ToggleSwitchGlass } from '../../components/ui/toggle-switch-glass';
@@ -87,6 +90,8 @@ interface OutgoingMessage {
   mode: 'reply' | 'note' | 'inbound';
   idempotencyKey: string;
   approvalId?: string;
+  cc?: string[];
+  bcc?: string[];
 }
 
 const PRIMARY_FOLDERS: Array<{ id: InboxFolder; label: string; icon: typeof Inbox }> = [
@@ -185,6 +190,7 @@ interface ConversationListItem {
   unreadCount: number;
   lastMessageAt: string | null;
   folder: MailFolder;
+  workspace?: { id: string; name: string; slug: string } | null;
   contact: {
     id: string;
     firstName: string;
@@ -208,6 +214,7 @@ interface ConversationDetail {
   folder: MailFolder;
   folderReason: string | null;
   assignedToId: string | null;
+  workspace?: { id: string; name: string; slug: string } | null;
   contact: {
     id: string;
     firstName: string;
@@ -226,7 +233,7 @@ interface ConversationDetail {
     deliveryStatus: string;
     sentAt: string;
     senderUser?: { fullName: string } | null;
-    metadata?: { error?: string } | null;
+    metadata?: { error?: string; cc?: string[]; bcc?: string[] } | null;
   }>;
   internalNotes: Array<{
     id: string;
@@ -237,12 +244,19 @@ interface ConversationDetail {
   activityEvents: ActivityEventDTO[];
   channelConnection: { connected: boolean; message: string; provider?: string };
   aiPreview: { enabled: boolean; stage: string; message: string };
+  aiTrace?: TwoAgentTrace | null;
 }
 
 export function InboxPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { activeOrgId, activeWorkspaceId } = useAuthStore();
+  const { user, activeOrgId, activeWorkspaceId } = useAuthStore();
+  const orgWorkspaces = useMemo(
+    () => user?.organizations.find((o) => o.id === activeOrgId)?.workspaces ?? [],
+    [user, activeOrgId]
+  );
+  const [allWorkspaces, setAllWorkspaces] = useState(false);
+  const [contactPanelOpen, setContactPanelOpen] = useState(false);
   const pushToast = useToastStore((s) => s.push);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -252,6 +266,12 @@ export function InboxPage() {
     return wanted && INBOX_FOLDERS.includes(wanted) ? wanted : 'inbox';
   });
   const [replyFilter, setReplyFilter] = useState<'all' | 'needs_reply' | 'waiting_on_lead'>('all');
+  const [liveAiTrace, setLiveAiTrace] = useState<{ conversationId: string; trace: TwoAgentTrace } | null>(null);
+  const [showCcBcc, setShowCcBcc] = useState(false);
+  const [ccList, setCcList] = useState<string[]>([]);
+  const [bccList, setBccList] = useState<string[]>([]);
+  const [ccInput, setCcInput] = useState('');
+  const [bccInput, setBccInput] = useState('');
   const [timeFilter, setTimeFilter] = useState<'any' | '1' | '7' | '30'>('any');
   const [channelFilter, setChannelFilter] = useState<'' | 'email' | 'linkedin' | 'whatsapp'>('');
   const [layoutMode, setLayoutMode] = useState<'split' | 'focus'>('split');
@@ -319,7 +339,7 @@ export function InboxPage() {
     queryKey: [
       'conversations',
       activeOrgId,
-      activeWorkspaceId,
+      allWorkspaces ? '__ALL__' : activeWorkspaceId,
       'list',
       folder,
       activeLabel,
@@ -335,6 +355,7 @@ export function InboxPage() {
         page: String(pageParam),
         limit: String(PAGE_SIZE),
       });
+      if (allWorkspaces) params.set('allWorkspaces', 'true');
       if (activeLabel) params.set('label', activeLabel);
       if (debouncedSearch) params.set('search', debouncedSearch);
       if (channelFilter) params.set('channel', channelFilter);
@@ -360,12 +381,12 @@ export function InboxPage() {
   );
 
   const foldersQuery = useQuery({
-    queryKey: ['conversations', activeOrgId, activeWorkspaceId, 'folders'],
+    queryKey: ['conversations', activeOrgId, allWorkspaces ? '__ALL__' : activeWorkspaceId, 'folders'],
     queryFn: () =>
       api.get<{
         counts: Partial<Record<InboxFolder, number>>;
         labels: Array<{ name: string; count: number }>;
-      }>('/conversations/folders'),
+      }>(`/conversations/folders${allWorkspaces ? '?allWorkspaces=true' : ''}`),
     enabled: Boolean(activeOrgId),
   });
   const folderCounts = foldersQuery.data?.counts ?? {};
@@ -423,8 +444,11 @@ export function InboxPage() {
   // A live update can arrive before the delete response; don't refetch what was just deleted
   const isDeleting = useIsMutating({ mutationKey: ['delete-forever'] }) > 0;
   const detailQuery = useQuery({
-    queryKey: ['conversation', activeConversationId],
-    queryFn: () => api.get<ConversationDetail>(`/conversations/${activeConversationId}`),
+    queryKey: ['conversation', activeConversationId, allWorkspaces],
+    queryFn: () =>
+      api.get<ConversationDetail>(
+        `/conversations/${activeConversationId}${allWorkspaces ? '?allWorkspaces=true' : ''}`
+      ),
     enabled: Boolean(activeConversationId) && !isDeleting,
   });
 
@@ -501,6 +525,13 @@ export function InboxPage() {
       api.get<{
         daysThreshold: number;
         count: number;
+        autoFollowUpPolicy?: {
+          enabled: boolean;
+          agentId: string | null;
+          agentName: string | null;
+          followUpDays: number;
+          followUpCount: number;
+        };
         items: Array<{
           id: string;
           subject: string | null;
@@ -520,6 +551,36 @@ export function InboxPage() {
     staleTime: 60_000,
   });
   const stalledItems = stalledQuery.data?.items ?? [];
+  const autoFollowUpPolicy = stalledQuery.data?.autoFollowUpPolicy;
+
+  const runAutoFollowUpsMutation = useMutation({
+    mutationFn: () =>
+      api.post<{
+        scannedThreads: number;
+        sent: number;
+        queued: number;
+        skipped: number;
+      }>('/conversations/stalled/run-auto-followups', { dryRun: false }),
+    onSuccess: (res) => {
+      pushToast({
+        title:
+          res.sent + res.queued > 0
+            ? `Auto Follow-Ups complete: ${res.sent} sent, ${res.queued} queued for approval`
+            : 'No quiet threads currently due for automated follow-up',
+        variant: res.sent + res.queued > 0 ? 'success' : 'default',
+      });
+      queryClient.invalidateQueries({ queryKey: ['conversations-stalled'] });
+      queryClient.invalidateQueries({ queryKey: ['conversations'] });
+      queryClient.invalidateQueries({ queryKey: ['inbox-folders'] });
+    },
+    onError: (err) => {
+      pushToast({
+        title: 'Auto Follow-Up run failed',
+        description: err instanceof ApiClientError ? err.message : 'Unable to run quiet-thread follow-ups',
+        variant: 'error',
+      });
+    },
+  });
 
   const smartBumpMutation = useMutation({
     mutationFn: (conversationId: string) => {
@@ -591,17 +652,24 @@ export function InboxPage() {
         return {};
       }
       const message = await api.post<{ deliveryStatus: string }>(
-        `/conversations/${out.conversationId}/messages`,
+        `/conversations/${out.conversationId}/messages${allWorkspaces ? '?allWorkspaces=true' : ''}`,
         {
           bodyText: out.text,
           direction: out.mode === 'inbound' ? 'INBOUND' : 'OUTBOUND',
           idempotencyKey: out.idempotencyKey,
+          ...(out.cc?.length ? { cc: out.cc } : {}),
+          ...(out.bcc?.length ? { bcc: out.bcc } : {}),
         }
       );
       return { unconfirmed: !['SENT', 'DELIVERED'].includes(message.deliveryStatus) };
     },
     onSuccess: ({ unconfirmed }, out) => {
       setDraftText((text) => (text === out.text ? '' : text));
+      setCcList([]);
+      setBccList([]);
+      setCcInput('');
+      setBccInput('');
+      setShowCcBcc(false);
       setAiBooking((b) => (b?.approvalId === out.approvalId ? null : b));
       queryClient.invalidateQueries({ queryKey: ['meetings'] });
       queryClient.invalidateQueries({ queryKey: ['conversation', out.conversationId] });
@@ -663,15 +731,40 @@ export function InboxPage() {
     setOutgoing(null);
     sendOut(message);
   }, [sendOut]);
+  const addRecipient = (raw: string, target: 'cc' | 'bcc') => {
+    const cleaned = raw
+      .split(/[,;\s]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s));
+    if (!cleaned.length) return;
+    if (target === 'cc') {
+      setCcList((prev) => Array.from(new Set([...prev, ...cleaned])));
+      setCcInput('');
+    } else {
+      setBccList((prev) => Array.from(new Set([...prev, ...cleaned])));
+      setBccInput('');
+    }
+  };
+
   const handleSend = () => {
     const text = draftText;
     if (!activeConversationId || !text.trim()) return;
+    const pendingCc = ccInput.trim().toLowerCase();
+    const pendingBcc = bccInput.trim().toLowerCase();
+    const finalCc = Array.from(
+      new Set([...ccList, ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pendingCc) ? [pendingCc] : [])])
+    );
+    const finalBcc = Array.from(
+      new Set([...bccList, ...(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(pendingBcc) ? [pendingBcc] : [])])
+    );
     const message: OutgoingMessage = {
       conversationId: activeConversationId,
       text,
       mode: composerMode,
       idempotencyKey,
       approvalId: composerMode === 'reply' ? draftBooking?.approvalId : undefined,
+      cc: composerMode === 'reply' && finalCc.length ? finalCc : undefined,
+      bcc: composerMode === 'reply' && finalBcc.length ? finalBcc : undefined,
     };
     if (composerMode === 'reply') holdMessage(message);
     else sendOut(message);
@@ -895,8 +988,12 @@ export function InboxPage() {
         draft: { draftText: string };
         autonomousOutcome: string;
         approvalRequest: { id: string; proposedMeeting: MeetingProposal | null } | null;
+        trace?: TwoAgentTrace | null;
       }>('/ai/replies/generate', { conversationId: activeConversationId }),
     onSuccess: (res) => {
+      if (res.trace && activeConversationId) {
+        setLiveAiTrace({ conversationId: activeConversationId, trace: res.trace });
+      }
       const sent = res.autonomousOutcome === 'SENT_AUTONOMOUSLY';
       if (!sent) {
         setDraftText(res.draft.draftText);
@@ -1361,6 +1458,23 @@ export function InboxPage() {
                 ))}
               </div>
 
+              {/* Agency Multi-Workspace Unified Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  setAllWorkspaces((v) => !v);
+                  setSelectedId(null);
+                }}
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  allWorkspaces
+                    ? 'border-zinc-900 bg-zinc-900 text-white shadow-xs'
+                    : 'border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/80 hover:bg-white text-[var(--cb-text,#14202a)]'
+                }`}
+                title="View and reply to conversations across all client workspaces in your organization"
+              >
+                <span>All workspaces{orgWorkspaces.length > 1 ? ` (${orgWorkspaces.length})` : ''}</span>
+              </button>
+
               {/* Clean Custom Date Filter (no native grey box) */}
               <div className="relative inline-flex items-center h-8 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/80 hover:bg-white px-3 gap-1.5 shrink-0 transition-colors">
                 <Calendar className="h-3.5 w-3.5 text-[var(--cb-muted,#4c5a65)] pointer-events-none shrink-0" />
@@ -1434,22 +1548,42 @@ export function InboxPage() {
         {/* How the search was understood; each part can be removed */}
         {stalledOpen && stalledItems.length > 0 && (
           <div className={`px-4 py-3 border-b border-amber-200/80 bg-amber-50/60 space-y-2 ${hiddenWhileReading}`}>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-amber-950">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-amber-950">
                 <Sparkles className="h-3.5 w-3.5 text-amber-600" />
                 <span>Ghosted Leads — No reply for 3+ days</span>
-                <span className="text-[11px] font-normal text-amber-800">
-                  Generate a contextual AI Smart Bump into Pending Approvals
-                </span>
+                {autoFollowUpPolicy?.enabled ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-semibold">
+                    Auto Follow-Up ON · every {autoFollowUpPolicy.followUpDays}d (max {autoFollowUpPolicy.followUpCount})
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center rounded-full bg-amber-100/80 text-amber-900 border border-amber-200 px-2 py-0.5 text-[10.5px] font-medium">
+                    Auto Follow-Up OFF (enable in Agent Step 3)
+                  </span>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setStalledOpen(false)}
-                aria-label="Close ghosted leads panel"
-                className="text-amber-700 hover:text-amber-950 p-1 rounded"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-2">
+                {autoFollowUpPolicy?.enabled && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={runAutoFollowUpsMutation.isPending}
+                    onClick={() => runAutoFollowUpsMutation.mutate()}
+                    className="h-7 px-2.5 text-[11px] rounded-full bg-white border-amber-300 text-amber-950 hover:bg-amber-100"
+                  >
+                    <Sparkles className="h-3 w-3 mr-1 text-emerald-600" />
+                    Run Auto Follow-Ups
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setStalledOpen(false)}
+                  aria-label="Close ghosted leads panel"
+                  className="text-amber-700 hover:text-amber-950 p-1 rounded"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
               {stalledItems.map((item) => {
@@ -1995,9 +2129,19 @@ export function InboxPage() {
                           )}
                         </p>
                         <div className="flex items-center justify-between gap-2 mt-2">
-                          <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[#6B7280]">
-                            <Mail className="h-3 w-3" /> {c.channel}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[#6B7280] shrink-0">
+                              <Mail className="h-3 w-3" /> {c.channel}
+                            </span>
+                            {allWorkspaces && c.workspace?.name && (
+                              <span
+                                title={`Workspace: ${c.workspace.name}`}
+                                className="truncate max-w-[110px] px-1.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-semibold"
+                              >
+                                {c.workspace.name}
+                              </span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5">
                             {c.folder !== 'INBOX' && c.folder.toLowerCase() !== folder && (
                               <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[10px] text-[#6B7280]">
@@ -2071,6 +2215,20 @@ export function InboxPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        aria-label={contactPanelOpen ? 'Hide contact panel' : 'Show contact panel'}
+                        title={contactPanelOpen ? 'Hide contact & activity panel' : 'Show contact & activity panel'}
+                        className={`hidden xl:inline-flex h-8 w-8 px-0 rounded-lg border ${
+                          contactPanelOpen
+                            ? 'border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-800'
+                            : 'border-[#E2E8F0] text-[#475569]'
+                        }`}
+                        onClick={() => setContactPanelOpen((v) => !v)}
+                      >
+                        <PanelRight className="h-3.5 w-3.5" />
+                      </Button>
                       <Button
                         size="sm"
                         variant="secondary"
@@ -2307,6 +2465,24 @@ export function InboxPage() {
                                   Not sent: {m.metadata.error}
                                 </p>
                               )}
+                              {((m.metadata?.cc?.length ?? 0) > 0 || (m.metadata?.bcc?.length ?? 0) > 0) && (
+                                <div
+                                  className={`mt-1.5 flex flex-wrap gap-1.5 text-[10px] ${
+                                    isOutbound ? 'text-white/80' : 'text-[#64748B]'
+                                  }`}
+                                >
+                                  {m.metadata?.cc && m.metadata.cc.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-black/15">
+                                      CC: {m.metadata.cc.join(', ')}
+                                    </span>
+                                  )}
+                                  {m.metadata?.bcc && m.metadata.bcc.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-black/15">
+                                      BCC: {m.metadata.bcc.join(', ')}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </div>
                         );
@@ -2355,6 +2531,25 @@ export function InboxPage() {
                         </div>
 
                         <div className="flex items-center gap-1.5">
+                          {composerMode === 'reply' && (
+                            <button
+                              type="button"
+                              onClick={() => setShowCcBcc((v) => !v)}
+                              className={`inline-flex items-center gap-1 h-7 sm:h-8 px-2.5 rounded-full border text-[11px] font-semibold transition-colors ${
+                                showCcBcc || ccList.length > 0 || bccList.length > 0
+                                  ? 'border-sky-300 bg-sky-50 text-sky-800'
+                                  : 'border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/80 hover:bg-white text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
+                              }`}
+                              title="Add CC / BCC recipients or loop in a teammate"
+                            >
+                              Cc / Bcc
+                              {ccList.length + bccList.length > 0 && (
+                                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-sky-600 text-white text-[10px]">
+                                  {ccList.length + bccList.length}
+                                </span>
+                              )}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setSnippetsOpen((v) => !v)}
@@ -2392,6 +2587,108 @@ export function InboxPage() {
                           onClose={() => setSnippetsOpen(false)}
                         />
                       )}
+
+                      {composerMode === 'reply' && showCcBcc && (
+                        <div className="rounded-xl border border-[var(--cb-line,rgba(20,32,42,0.1))] bg-zinc-50/70 p-2.5 space-y-2 text-xs">
+                          {/* CC row */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="w-9 text-[11px] font-semibold text-zinc-500">CC</span>
+                            {ccList.map((email) => (
+                              <span
+                                key={email}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200 text-[11px]"
+                              >
+                                {email}
+                                <button
+                                  type="button"
+                                  onClick={() => setCcList((prev) => prev.filter((e) => e !== email))}
+                                  className="hover:text-sky-950"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            ))}
+                            <input
+                              type="email"
+                              value={ccInput}
+                              onChange={(e) => setCcInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ',') {
+                                  e.preventDefault();
+                                  addRecipient(ccInput, 'cc');
+                                }
+                              }}
+                              onBlur={() => ccInput.trim() && addRecipient(ccInput, 'cc')}
+                              placeholder="Add CC email + Enter..."
+                              className="flex-1 min-w-[140px] bg-transparent text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                            />
+                          </div>
+
+                          {/* BCC row */}
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-zinc-200/70">
+                            <span className="w-9 text-[11px] font-semibold text-zinc-500">BCC</span>
+                            {bccList.map((email) => (
+                              <span
+                                key={email}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-zinc-200/70 text-zinc-800 border border-zinc-300 text-[11px]"
+                              >
+                                {email}
+                                <button
+                                  type="button"
+                                  onClick={() => setBccList((prev) => prev.filter((e) => e !== email))}
+                                  className="hover:text-zinc-950"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            ))}
+                            <input
+                              type="email"
+                              value={bccInput}
+                              onChange={(e) => setBccInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ',') {
+                                  e.preventDefault();
+                                  addRecipient(bccInput, 'bcc');
+                                }
+                              }}
+                              onBlur={() => bccInput.trim() && addRecipient(bccInput, 'bcc')}
+                              placeholder="Add BCC email + Enter..."
+                              className="flex-1 min-w-[140px] bg-transparent text-xs text-zinc-900 placeholder:text-zinc-400 focus:outline-none"
+                            />
+                          </div>
+
+                          {/* Quick Loop-In Teammate Bar */}
+                          {teamMembers.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-zinc-200/70">
+                              <span className="text-[10.5px] font-semibold text-zinc-500 mr-1">
+                                Loop in teammate:
+                              </span>
+                              {teamMembers
+                                .filter((m) => !ccList.includes(m.user.email.toLowerCase()))
+                                .slice(0, 6)
+                                .map((m) => (
+                                  <button
+                                    key={m.user.id}
+                                    type="button"
+                                    onClick={() => addRecipient(m.user.email, 'cc')}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-zinc-200 bg-white hover:border-sky-300 hover:bg-sky-50 text-[10.5px] text-zinc-700 hover:text-sky-800 transition-colors"
+                                    title={`CC ${m.user.email}`}
+                                  >
+                                    + {m.user.fullName || m.user.email}
+                                  </button>
+                                ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {composerMode === 'reply' &&
+                        (liveAiTrace?.conversationId === detail.id ? liveAiTrace.trace : detail.aiTrace) && (
+                          <TwoAgentTraceCard
+                            trace={liveAiTrace?.conversationId === detail.id ? liveAiTrace.trace : detail.aiTrace}
+                          />
+                        )}
 
                       {draftBooking && composerMode === 'reply' && (
                         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-3 py-2 text-xs text-[#065F46]">
@@ -2449,12 +2746,24 @@ export function InboxPage() {
                     </div>
                   </div>
 
-                  {/* Contact & Activity Side Panel (desktop xl) */}
+                  {/* Contact & Activity Side Panel (desktop xl, collapsed by default) */}
+                  {contactPanelOpen && (
                   <div className="hidden xl:flex flex-col w-[280px] border-l border-[var(--cb-line,rgba(20,32,42,0.09))] p-4 overflow-y-auto space-y-5 bg-white/55 backdrop-blur-md">
                     <div>
-                      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#6B7280] mb-2">
-                        Contact
-                      </h3>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#6B7280]">
+                          Contact
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setContactPanelOpen(false)}
+                          title="Collapse contact panel"
+                          aria-label="Collapse contact panel"
+                          className="p-1 rounded-md text-[#6B7280] hover:text-[#111827] hover:bg-black/5 transition-colors"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                       <p className="text-xs font-semibold text-[#111827]">
                         {detail.contact.firstName} {detail.contact.lastName ?? ''}
                       </p>
@@ -2492,6 +2801,7 @@ export function InboxPage() {
                       <ActivityTimeline events={detail.activityEvents} />
                     </div>
                   </div>
+                  )}
                 </div>
               </div>
             )}
@@ -2651,41 +2961,7 @@ export function InboxPage() {
       )}
 
       {/* Keyboard Shortcuts Modal */}
-      {shortcutsOpen && (
-        <div className="fixed inset-0 z-50 bg-[#14202a]/40 backdrop-blur-sm flex items-center justify-center p-4">
-          <Card className="w-full max-w-sm rounded-[22px] p-6 bg-white/95 shadow-2xl space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#111827]">Inbox Shortcuts</h3>
-              <button
-                type="button"
-                onClick={() => setShortcutsOpen(false)}
-                className="text-[#6B7280] hover:text-[#111827]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-2 text-xs">
-              {[
-                ['Focus search', '/'],
-                ['Next / previous thread', 'J / K'],
-                ['Focus reply composer', 'R'],
-                ['Draft AI reply', 'G'],
-                ['Archive / unarchive thread', 'E'],
-                ['Insert reply snippet', '/ in composer'],
-                ['Command palette', '⌘K'],
-                ['Close popovers', 'Esc'],
-              ].map(([label, key]) => (
-                <div key={label} className="flex items-center justify-between">
-                  <span className="text-[var(--cb-muted,#4c5a65)]">{label}</span>
-                  <kbd className="px-2 py-0.5 rounded-md border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-[var(--cb-well,rgba(20,32,42,0.04))] font-mono text-[11px] text-[var(--cb-text,#14202a)]">
-                    {key}
-                  </kbd>
-                </div>
-              ))}
-            </div>
-          </Card>
-        </div>
-      )}
+      <KeyboardShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       {/* New Conversation Modal */}
       {newConvOpen && (

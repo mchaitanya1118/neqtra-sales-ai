@@ -156,6 +156,8 @@ services:
       S3_REGION: ${S3_REGION:-us-east-1}
       N8N_BASE_URL: ${N8N_BASE_URL:-}
       N8N_API_KEY: ${N8N_API_KEY:-}
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-production}
 
   web:
     build:
@@ -163,6 +165,7 @@ services:
       dockerfile: infra/docker/Dockerfile.web
       args:
         VITE_API_URL: /api/v1
+        VITE_SENTRY_DSN: ${VITE_SENTRY_DSN:-}
     restart: unless-stopped
     environment:
       - SERVICE_FQDN_WEB_80=https://neqtra.com

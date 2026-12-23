@@ -16,6 +16,7 @@
     "@neqtra/integrations": "*",
     "@neqtra/shared": "*",
     "@neqtra/types": "*",
+    "@sentry/node": "^9.47.2",
     "bullmq": "^6.7.14",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",

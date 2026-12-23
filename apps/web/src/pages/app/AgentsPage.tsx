@@ -23,7 +23,9 @@ import {
   Copy,
   Archive,
   ArchiveRestore,
+  ArrowRight,
   Search,
+  Settings,
 } from 'lucide-react';
 import { api, ApiClientError } from '../../lib/api';
 import { proposalTime, type MeetingProposal } from '../../lib/bookings';
@@ -34,6 +36,8 @@ import { Input } from '../../components/ui/Input';
 import { Badge, Card, EmptyState, Skeleton } from '../../components/ui/Primitives';
 import { CorbelCount } from '../../components/charts/CorbelCharts';
 import { CORBEL_SHELL_THEMES, useCorbelPalette } from '../../styles/corbel-shell-theme';
+import { InboxAgentWizard, type WizardAgentInput } from '../../components/agents/InboxAgentWizard';
+import { TwoAgentTraceCard, type TwoAgentTrace } from '../../components/inbox/TwoAgentTraceCard';
 
 const TAB_IDS = ['agents', 'playground', 'approvals', 'providers', 'usage'] as const;
 type Tab = (typeof TAB_IDS)[number];
@@ -93,8 +97,20 @@ interface AgentDTO {
   modelId: string | null;
   testedAt: string | null;
   configuration: {
+    businessPurpose?: string | null;
     systemInstructions: string;
     communicationStyle: string;
+    supportedLanguages?: string[];
+    connectedChannels?: string[];
+    scopeType?: 'WORKSPACE' | 'TRIGGER_KEYWORDS' | 'SENDERS';
+    triggerKeywords?: string[];
+    keywordMatchMode?: 'any' | 'all' | string;
+    senderEmails?: string[];
+    priority?: number;
+    workingHours?: Record<string, unknown> | null;
+    automationRules?: Record<string, unknown> | null;
+    escalationRules?: Record<string, unknown> | null;
+    approvalSettings?: Record<string, unknown> | null;
     temperature: number;
     maxOutputTokens: number;
     maxDailyActions: number;
@@ -131,6 +147,7 @@ interface ApprovalDTO {
     contact: { firstName: string; lastName: string | null; email: string; company: string | null };
     messages: Array<{ bodyText: string; direction: string }>;
   };
+  trace?: TwoAgentTrace | null;
   explainability?: {
     intent: string | null;
     sentiment: string | null;
@@ -185,6 +202,10 @@ export function AgentsPage() {
   const tab = TAB_IDS.find((t) => t === searchParams.get('tab')) ?? 'agents';
   const setTab = (next: Tab) => setSearchParams(next === 'agents' ? {} : { tab: next });
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardAgent, setWizardAgent] = useState<WizardAgentInput | null>(null);
+  const [wizardInitialStep, setWizardInitialStep] = useState<number>(1);
+  const [openMenuAgentId, setOpenMenuAgentId] = useState<string | null>(null);
   const [agentToDelete, setAgentToDelete] = useState<AgentDTO | null>(null);
   const [editing, setEditing] = useState<{
     id: string;
@@ -617,28 +638,29 @@ export function AgentsPage() {
 
   return (
     <div className="space-y-5">
-      {/* Corbel Palette-Matched Hero Banner */}
+      {/* Corbel Palette-Matched Hero Banner (compact, with inline Auto-reply status pill) */}
       <div
         data-corbel-hero=""
-        className="relative overflow-hidden rounded-[22px] text-white p-5 sm:p-6 border border-white/15 shadow-[0_18px_36px_-22px_rgba(15,35,50,0.45)] flex flex-wrap items-center justify-between gap-4"
+        className="relative overflow-hidden rounded-[22px] text-white px-5 py-4 sm:px-6 sm:py-5 border border-white/15 shadow-[0_18px_36px_-22px_rgba(15,35,50,0.45)] flex flex-wrap items-center justify-between gap-4"
         style={{ background: shellTheme.bannerBg }}
       >
         <div className="min-w-0">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/12 border border-white/20 text-[10.5px] font-semibold text-white/95 mb-2">
-            <Bot className="h-3 w-3" /> AI Inbox Agents
-          </div>
           <h1 className="text-xl sm:text-2xl font-display font-bold text-white leading-tight tracking-[-0.025em]">
             Your inbox agents
           </h1>
           <p className="text-xs text-white/75 mt-1 max-w-xl">
-            Create and manage the AI agents that draft and send your inbox replies
+            Create and manage the AI agents that draft, book meetings, and send your inbox replies
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {canEdit && (
             <button
               type="button"
-              onClick={() => navigate('/app/agents/new')}
+              onClick={() => {
+                setWizardAgent(null);
+                setWizardInitialStep(1);
+                setWizardOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 h-9 sm:h-10 px-4 sm:px-5 shrink-0 rounded-full bg-white hover:bg-white/90 text-[#14202a] text-xs font-semibold transition-colors shadow-sm"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -649,10 +671,10 @@ export function AgentsPage() {
         </div>
       </div>
 
-      {/* Sub-navigation + view toggle */}
-      <div className="flex items-center justify-between gap-3 min-w-0">
+      {/* Single unified bar: Tabs on the left + Active/Archived, Search, Grid/List on the right */}
+      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2.5 min-w-0">
         <div
-          className="grid w-full sm:w-auto sm:inline-flex sm:min-w-0 sm:overflow-x-auto sm:items-center gap-1 rounded-2xl sm:rounded-full bg-white/70 backdrop-blur-md p-1 border border-[var(--cb-line,rgba(20,32,42,0.09))] shadow-[0_1px_0_rgba(255,255,255,0.75)_inset,0_12px_28px_-22px_rgba(28,60,82,0.2)]"
+          className="grid w-full sm:w-auto sm:inline-flex sm:min-w-0 sm:overflow-x-auto sm:items-center gap-0.5 rounded-2xl sm:rounded-full bg-white/85 backdrop-blur-md p-1 border border-[var(--cb-line,rgba(20,32,42,0.09))] shadow-[0_1px_0_rgba(255,255,255,0.75)_inset,0_10px_24px_-20px_rgba(28,60,82,0.2)] shrink-0"
           style={{
             gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))`,
           }}
@@ -665,7 +687,7 @@ export function AgentsPage() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3.5 py-2 sm:py-1.5 rounded-xl sm:rounded-full text-[10px] sm:text-xs font-semibold whitespace-nowrap transition-all ${
+                className={`relative flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 sm:h-7 rounded-xl sm:rounded-full text-[10px] sm:text-xs font-semibold whitespace-nowrap transition-all ${
                   active
                     ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
                     : 'text-[var(--cb-muted,#4c5a65)] hover:bg-white/75 hover:text-[var(--cb-text,#14202a)]'
@@ -685,31 +707,73 @@ export function AgentsPage() {
         </div>
 
         {tab === 'agents' && (
-          <div className="hidden sm:flex items-center gap-1 rounded-full bg-white/70 backdrop-blur-md p-1 border border-[var(--cb-line,rgba(20,32,42,0.09))] shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              aria-label="Grid view"
-              className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
-                viewMode === 'grid'
-                  ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)]'
-                  : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] hover:bg-white/70'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('list')}
-              aria-label="List view"
-              className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
-                viewMode === 'list'
-                  ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)]'
-                  : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] hover:bg-white/70'
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-            </button>
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full xl:w-auto xl:justify-end min-w-0">
+            {/* Active / Archived segmented pill */}
+            <div className="inline-flex items-center h-9 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.1))] bg-white/85 backdrop-blur-md p-1 shrink-0 shadow-[0_1px_2px_rgba(20,32,42,0.03)]">
+              <button
+                type="button"
+                onClick={() => setShowArchived(false)}
+                className={`h-7 px-3 rounded-full text-xs font-semibold transition-colors ${
+                  !showArchived
+                    ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                    : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
+                }`}
+              >
+                Active
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowArchived(true)}
+                className={`h-7 px-3 rounded-full text-xs font-semibold transition-colors ${
+                  showArchived
+                    ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                    : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
+                }`}
+              >
+                Archived
+              </button>
+            </div>
+
+            {/* Search agents */}
+            <div className="relative flex-1 sm:flex-initial sm:w-48 lg:w-56 min-w-[140px]">
+              <Search className="h-3.5 w-3.5 text-[var(--cb-faint,#64748b)] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                aria-label="Search agents"
+                placeholder="Search agents"
+                value={agentSearch}
+                onChange={(e) => setAgentSearch(e.target.value)}
+                className="w-full h-9 pl-8 pr-3 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.1))] bg-white/85 backdrop-blur-md text-xs text-[var(--cb-text,#14202a)] placeholder:text-[var(--cb-faint,#64748b)] focus:outline-none focus:border-[var(--cb-pill,#14202a)] transition-colors shadow-[0_1px_2px_rgba(20,32,42,0.03)]"
+              />
+            </div>
+
+            {/* Unified Grid / List pill toggle */}
+            <div className="inline-flex items-center h-9 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.1))] bg-white/85 backdrop-blur-md p-1 shrink-0 shadow-[0_1px_2px_rgba(20,32,42,0.03)]">
+              <button
+                type="button"
+                onClick={() => setViewMode('grid')}
+                aria-label="Grid view"
+                className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
+                  viewMode === 'grid'
+                    ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                    : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                aria-label="List view"
+                className={`h-7 w-7 rounded-full flex items-center justify-center transition-colors ${
+                  viewMode === 'list'
+                    ? 'bg-[var(--cb-pill,#14202a)] text-[var(--cb-on-pill,#f3f7f8)] shadow-sm'
+                    : 'text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)]'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -728,50 +792,6 @@ export function AgentsPage() {
         </div>
       )}
 
-      {tab === 'agents' && Boolean(agentsQuery.data?.length) && autoReplyQuery.data && (
-        <div className="cb-pane !rounded-[18px] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[var(--cb-muted,#4c5a65)]">
-          <span className="leading-relaxed">
-            {autoReplyQuery.data.mode === 'OFF'
-              ? 'Auto-reply is off, so agents only write when you ask for a draft.'
-              : autoReplyQuery.data.agent
-                ? `${autoReplyQuery.data.agent} ${
-                    autoReplyQuery.data.mode === 'SEND' ? 'answers' : 'drafts answers to'
-                  } new customer emails.`
-                : 'Auto-reply is on, but no agent is active for email.'}
-          </span>
-          <Link
-            to="/app/inbox"
-            className="font-semibold text-[var(--cb-primary-ink,#1d5578)] hover:opacity-80 hover:underline shrink-0"
-          >
-            Change in Unified Inbox →
-          </Link>
-        </div>
-      )}
-
-      {tab === 'agents' && (Boolean(agentsQuery.data?.length) || showArchived) && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="relative w-full sm:w-72">
-            <Search className="h-3.5 w-3.5 text-[var(--cb-faint,#64748b)] absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              aria-label="Search agents"
-              placeholder="Search agents"
-              value={agentSearch}
-              onChange={(e) => setAgentSearch(e.target.value)}
-              className="w-full h-9 pl-9 pr-3.5 rounded-full border border-[var(--cb-line-2,rgba(20,32,42,0.14))] bg-white/80 backdrop-blur-md text-xs text-[var(--cb-text,#14202a)] placeholder:text-[var(--cb-faint,#64748b)]"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={() => setShowArchived((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 h-9 border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-white/75 backdrop-blur-md text-xs font-semibold text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] hover:bg-white transition-colors"
-          >
-            <Archive className="h-3.5 w-3.5" />
-            {showArchived ? 'Back to agents' : 'Archived agents'}
-          </button>
-        </div>
-      )}
-
       {/* TAB 1: AGENTS */}
       {tab === 'agents' && (
         <div
@@ -783,8 +803,8 @@ export function AgentsPage() {
         >
           {shownQuery.isLoading ? (
             <>
-              <Skeleton className="h-44 rounded-[22px]" />
-              <Skeleton className="h-44 rounded-[22px]" />
+              <Skeleton className="h-56 rounded-[22px]" />
+              <Skeleton className="h-56 rounded-[22px]" />
             </>
           ) : shownQuery.isError ? (
             <Card className="col-span-full rounded-[22px] p-6 flex items-center justify-between gap-3 text-xs text-rose-700">
@@ -793,9 +813,19 @@ export function AgentsPage() {
                 Retry
               </Button>
             </Card>
-          ) : !shownAgents.length && (showArchived || wantedName) ? (
+          ) : !shownAgents.length && showArchived ? (
+            <div className="col-span-full rounded-2xl border border-dashed border-zinc-200 bg-white px-6 py-16 text-center flex flex-col items-center justify-center">
+              <div className="h-10 w-10 rounded-xl bg-zinc-100 text-zinc-500 flex items-center justify-center mb-3">
+                <Archive className="h-5 w-5" />
+              </div>
+              <h3 className="text-sm font-semibold text-zinc-900">No archived agents</h3>
+              <p className="text-xs text-zinc-500 mt-1.5 max-w-sm leading-relaxed">
+                Archive an agent to hide its conversations, threads, and approvals without deleting them.
+              </p>
+            </div>
+          ) : !shownAgents.length && wantedName ? (
             <p className="col-span-full py-12 text-center text-xs text-[var(--cb-muted,#4c5a65)]">
-              {wantedName ? 'No agent matches your search.' : 'No archived agents.'}
+              No agent matches your search.
             </p>
           ) : !shownAgents.length ? (
             <div className="col-span-full rounded-[22px] border border-dashed border-[var(--cb-line-2,rgba(20,32,42,0.2))] bg-white/65 backdrop-blur-md px-6 py-20 text-center flex flex-col items-center justify-center">
@@ -816,154 +846,256 @@ export function AgentsPage() {
                 AI handle the routine conversations.
               </p>
               {canEdit && (
-              <button
-                type="button"
-                onClick={() => navigate('/app/agents/new')}
-                className="mt-6 inline-flex items-center gap-2 h-10 px-6 rounded-full bg-[var(--cb-pill,#14202a)] hover:opacity-90 text-[var(--cb-on-pill,#f3f7f8)] text-xs font-semibold transition-opacity shadow-sm"
-              >
-                <Plus className="h-3.5 w-3.5" /> Get started
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWizardAgent(null);
+                    setWizardInitialStep(1);
+                    setWizardOpen(true);
+                  }}
+                  className="mt-6 inline-flex items-center gap-2 h-10 px-6 rounded-full bg-[var(--cb-pill,#14202a)] hover:opacity-90 text-[var(--cb-on-pill,#f3f7f8)] text-xs font-semibold transition-opacity shadow-sm"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Get started
+                </button>
               )}
             </div>
           ) : (
-            shownAgents.map((agent) => (
-              <Card
-                key={agent.id}
-                className="relative overflow-hidden rounded-[22px] p-4 sm:p-5 bg-white/80 backdrop-blur-md border-[var(--cb-line,rgba(20,32,42,0.09))] shadow-[0_1px_0_rgba(255,255,255,0.75)_inset,0_18px_36px_-26px_rgba(28,60,82,0.22)] hover:shadow-[0_1px_0_rgba(255,255,255,0.85)_inset,0_22px_42px_-24px_rgba(28,60,82,0.28)] transition-all duration-200 flex flex-col justify-between gap-3.5 sm:gap-4"
-              >
-                <span
-                  className="absolute inset-x-0 top-0 h-[3px] opacity-90"
-                  style={{
-                    backgroundColor:
-                      agent.status === 'ACTIVE'
-                        ? '#10b981'
-                        : agent.status === 'TESTING'
-                          ? 'var(--cb-primary, #2a6f9a)'
-                          : 'var(--cb-line-2, rgba(20,32,42,0.2))',
-                  }}
-                />
-                <div>
-                  <div className="flex items-start justify-between gap-2.5">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <span
-                        className="h-9 w-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5"
-                        style={{
-                          background: 'var(--cb-primary-soft, #d6e8f5)',
-                          color: 'var(--cb-primary-ink, #1d5578)',
-                        }}
+            shownAgents.map((agent) => {
+              const autoRules = (agent.configuration?.automationRules ?? {}) as {
+                company?: { name?: string };
+              };
+              const apprSettings = (agent.configuration?.approvalSettings ?? {}) as {
+                notifications?: { email?: string; slackWebhookUrl?: string };
+              };
+              const companyLabel = autoRules.company?.name?.trim() || 'NO COMPANY SET';
+              const hasNotification = Boolean(
+                apprSettings.notifications?.email?.trim() ||
+                  apprSettings.notifications?.slackWebhookUrl?.trim()
+              );
+              const isActive = agent.status === 'ACTIVE';
+              const menuOpen = openMenuAgentId === agent.id;
+
+              return (
+                <Card
+                  key={agent.id}
+                  className="relative rounded-2xl p-5 bg-white border border-zinc-200/90 shadow-sm hover:shadow-md transition-all duration-200 flex flex-col justify-between gap-4"
+                >
+                  {/* Top row: Toggle + Status + Gear dropdown */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isActive}
+                        disabled={!canActivate || showArchived || activateMutation.isPending || pauseMutation.isPending}
+                        onClick={() =>
+                          isActive
+                            ? pauseMutation.mutate(agent.id)
+                            : activateMutation.mutate(agent.id)
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 disabled:opacity-50 ${
+                          isActive ? 'bg-emerald-500' : 'bg-zinc-200'
+                        }`}
                       >
-                        <Bot className="h-4 w-4" />
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                            isActive ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] font-bold tracking-wider uppercase ${
+                          isActive ? 'text-emerald-600' : 'text-amber-600'
+                        }`}
+                      >
+                        {isActive ? 'ACTIVE' : 'PAUSED'}
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            isActive ? 'bg-emerald-500' : 'bg-amber-500'
+                          }`}
+                        />
                       </span>
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-semibold text-[var(--cb-text,#14202a)] truncate">
-                          {agent.name}
-                        </h3>
-                        <p className="text-[11px] text-[var(--cb-faint,#64748b)] mt-0.5">
-                          {readable(agent.type)} · v{agent.currentVersion}
-                        </p>
+                    </div>
+
+                    {canEdit && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-label={`Settings for ${agent.name}`}
+                          onClick={() => setOpenMenuAgentId(menuOpen ? null : agent.id)}
+                          className="h-8 w-8 rounded-full hover:bg-zinc-100 text-zinc-500 hover:text-zinc-900 flex items-center justify-center transition-colors"
+                        >
+                          <Settings className="h-4 w-4" />
+                        </button>
+                        {menuOpen && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-10"
+                              onClick={() => setOpenMenuAgentId(null)}
+                            />
+                            <div className="absolute right-0 mt-1.5 w-44 rounded-2xl border border-zinc-200 bg-white shadow-xl py-1.5 z-20 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuAgentId(null);
+                                  setWizardAgent(agent);
+                                  setWizardInitialStep(1);
+                                  setWizardOpen(true);
+                                }}
+                                className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-800 hover:bg-zinc-50 font-medium"
+                              >
+                                <Settings className="h-3.5 w-3.5 text-zinc-500" /> Edit settings
+                              </button>
+                              <button
+                                type="button"
+                                disabled={duplicateMutation.isPending}
+                                onClick={() => {
+                                  setOpenMenuAgentId(null);
+                                  duplicateMutation.mutate(agent.id);
+                                }}
+                                className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-800 hover:bg-zinc-50 font-medium"
+                              >
+                                <Copy className="h-3.5 w-3.5 text-zinc-500" /> Duplicate
+                              </button>
+                              <button
+                                type="button"
+                                disabled={archiveMutation.isPending}
+                                onClick={() => {
+                                  setOpenMenuAgentId(null);
+                                  archiveMutation.mutate(agent.id);
+                                }}
+                                className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-zinc-800 hover:bg-zinc-50 font-medium"
+                              >
+                                {showArchived ? (
+                                  <>
+                                    <ArchiveRestore className="h-3.5 w-3.5 text-zinc-500" /> Restore
+                                  </>
+                                ) : (
+                                  <>
+                                    <Archive className="h-3.5 w-3.5 text-zinc-500" /> Archive
+                                  </>
+                                )}
+                              </button>
+                              <div className="my-1 border-t border-zinc-100" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenMenuAgentId(null);
+                                  setAgentToDelete(agent);
+                                }}
+                                className="w-full px-3.5 py-2 text-left flex items-center gap-2.5 text-rose-600 hover:bg-rose-50 font-medium"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            </div>
+                          </>
+                        )}
                       </div>
+                    )}
+                  </div>
+
+                  {/* Agent Name, Company & Routing Scope */}
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-zinc-900 truncate">{agent.name}</h3>
+                      {(() => {
+                        const scope = agent.configuration?.scopeType ?? 'WORKSPACE';
+                        const kws = agent.configuration?.triggerKeywords ?? [];
+                        const senders = agent.configuration?.senderEmails ?? [];
+                        if (scope === 'SENDERS') {
+                          return (
+                            <span
+                              title={senders.length ? `Senders: ${senders.join(', ')}` : 'Senders level routing'}
+                              className="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 border border-sky-200"
+                            >
+                              Senders{senders.length ? ` (${senders.length})` : ''}
+                            </span>
+                          );
+                        }
+                        if (scope === 'TRIGGER_KEYWORDS') {
+                          return (
+                            <span
+                              title={kws.length ? `Keywords: ${kws.join(', ')}` : 'Trigger keywords routing'}
+                              className="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-violet-50 text-violet-700 border border-violet-200"
+                            >
+                              Keywords{kws.length ? ` (${kws.length})` : ''}
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            title="Handles all workspace replies not matched by a more specific agent"
+                            className="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-100 text-zinc-600 border border-zinc-200"
+                          >
+                            Workspace
+                          </span>
+                        );
+                      })()}
                     </div>
-                    <Badge
-                      variant={
-                        agent.status === 'ACTIVE'
-                          ? 'success'
-                          : agent.status === 'TESTING'
-                            ? 'brand'
-                            : 'neutral'
-                      }
+                    <p className="text-[10.5px] font-medium tracking-wider uppercase text-zinc-500 mt-0.5 truncate">
+                      {companyLabel}
+                    </p>
+                  </div>
+
+                  {/* Notification warning banner when no alert channel set */}
+                  {!hasNotification && (
+                    <div className="rounded-xl border border-amber-200/90 bg-amber-50/70 px-3.5 py-2.5 text-[11px] leading-relaxed text-amber-900">
+                      <strong>Nobody is notified about this agent&rsquo;s drafts.</strong> Drafts wait for approval in the app, but no email or Slack message goes out.{' '}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWizardAgent(agent);
+                          setWizardInitialStep(6);
+                          setWizardOpen(true);
+                        }}
+                        className="underline underline-offset-2 font-medium hover:text-amber-950"
+                      >
+                        Add a notification email or connect Slack
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Stats Row */}
+                  <div className="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <p className="text-[11px] text-zinc-500">Positive leads (30d)</p>
+                      <p className="text-xs mt-0.5 text-zinc-500">
+                        <strong className="text-zinc-900 font-semibold">{agent._count.executions}</strong> of{' '}
+                        {agent._count.executions}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] text-zinc-500">Waiting on you</p>
+                      <p className="text-xs mt-0.5 text-zinc-700 font-medium">
+                        {agent._count.approvals > 0 ? `${agent._count.approvals} pending` : 'Nothing'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Bottom Action Buttons */}
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWizardAgent(agent);
+                        setWizardInitialStep(1);
+                        setWizardOpen(true);
+                      }}
+                      className="h-10 rounded-full border border-zinc-200 bg-white hover:bg-zinc-50 text-xs font-semibold text-zinc-900 transition-colors"
                     >
-                      {agent.status === 'TESTING' ? 'Tested' : readable(agent.status)}
-                    </Badge>
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/app/inbox')}
+                      className="h-10 rounded-full bg-[var(--cb-pill,#14202a)] hover:opacity-90 text-[var(--cb-on-pill,#f3f7f8)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-opacity"
+                    >
+                      View emails <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
                   </div>
-                  <p className="text-xs text-[var(--cb-muted,#4c5a65)] mt-3 line-clamp-2 sm:line-clamp-3 leading-relaxed">
-                    {agent.configuration?.systemInstructions ?? agent.description}
-                  </p>
-                  <div className="flex flex-wrap gap-1.5 mt-3">
-                    <Badge variant="warning">{MODES[agent.executionMode]}</Badge>
-                    <Badge variant="neutral">{agent._count.executions} {agent._count.executions === 1 ? 'reply' : 'replies'} written</Badge>
-                  </div>
-                </div>
-                {(canEdit || canActivate) && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--cb-line,rgba(20,32,42,0.09))]">
-                    <div className="flex items-center gap-1.5">
-                      {canEdit && (
-                        <>
-                          <Button size="sm" variant="secondary" onClick={() => openPlayground(agent.id)} className="rounded-full">
-                            <Sparkles className="h-3 w-3" style={{ color: 'var(--cb-primary-ink, #1d5578)' }} /> Test
-                          </Button>
-                          <button
-                            type="button"
-                            onClick={() => openEditor(agent)}
-                            aria-label={`Edit ${agent.name}`}
-                            title="Edit agent"
-                            className="h-8 w-8 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.05))] hover:bg-white text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] flex items-center justify-center transition-colors"
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={duplicateMutation.isPending}
-                            onClick={() => duplicateMutation.mutate(agent.id)}
-                            aria-label={`Copy ${agent.name}`}
-                            title="Make a copy"
-                            className="h-8 w-8 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.05))] hover:bg-white text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] flex items-center justify-center transition-colors"
-                          >
-                            <Copy className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={archiveMutation.isPending}
-                            onClick={() => archiveMutation.mutate(agent.id)}
-                            aria-label={`${showArchived ? 'Restore' : 'Archive'} ${agent.name}`}
-                            title={showArchived ? 'Restore agent' : 'Archive agent'}
-                            className="h-8 w-8 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.05))] hover:bg-white text-[var(--cb-muted,#4c5a65)] hover:text-[var(--cb-text,#14202a)] flex items-center justify-center transition-colors"
-                          >
-                            {showArchived ? (
-                              <ArchiveRestore className="h-3.5 w-3.5" />
-                            ) : (
-                              <Archive className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAgentToDelete(agent)}
-                            aria-label={`Delete ${agent.name}`}
-                            title="Delete agent"
-                            className="h-8 w-8 rounded-full border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-[var(--cb-well,rgba(20,32,42,0.05))] hover:border-rose-200 hover:bg-rose-50 text-[var(--cb-muted,#4c5a65)] hover:text-rose-600 flex items-center justify-center transition-colors"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                    {canActivate &&
-                      !showArchived &&
-                      (agent.status === 'ACTIVE' ? (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={pauseMutation.isPending}
-                          onClick={() => pauseMutation.mutate(agent.id)}
-                          className="rounded-full"
-                        >
-                          <Pause className="h-3 w-3" /> Pause
-                        </Button>
-                      ) : agent.testedAt ? (
-                        <Button
-                          size="sm"
-                          disabled={activateMutation.isPending}
-                          onClick={() => activateMutation.mutate(agent.id)}
-                          className="rounded-full"
-                        >
-                          <Play className="h-3 w-3" /> Activate
-                        </Button>
-                      ) : (
-                        <span className="text-[11px] text-[var(--cb-faint,#64748b)]">Test it once to activate</span>
-                      ))}
-                  </div>
-                )}
-              </Card>
-            ))
+                </Card>
+              );
+            })
           )}
         </div>
       )}
@@ -1204,7 +1336,9 @@ export function AgentsPage() {
                   </div>
                 )}
 
-                {ap.explainability && (
+                {ap.trace ? (
+                  <TwoAgentTraceCard trace={ap.trace} defaultExpanded />
+                ) : ap.explainability && (
                   <div className="rounded-2xl border border-[var(--cb-line,rgba(20,32,42,0.09))] bg-white/70 p-3.5 space-y-2.5 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--cb-text,#14202a)]">
@@ -1820,6 +1954,18 @@ export function AgentsPage() {
           </form>
         </div>
       )}
+
+      <InboxAgentWizard
+        open={wizardOpen}
+        onClose={() => {
+          setWizardOpen(false);
+          setWizardAgent(null);
+          setWizardInitialStep(1);
+        }}
+        editingAgent={wizardAgent}
+        initialStep={wizardInitialStep}
+        onCompleted={() => refreshAgents()}
+      />
     </div>
   );
 }

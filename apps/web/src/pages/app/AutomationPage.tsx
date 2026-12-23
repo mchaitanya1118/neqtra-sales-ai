@@ -472,10 +472,17 @@ export function AutomationPage() {
   };
 
   const addNodeToCanvas = (item: (typeof NODE_LIBRARY)[number]) => {
-    const key = `${item.type}_${builderNodes.length + 1}`;
+    // Counting nodes would reuse a deleted node's key, so take the next free number
+    const taken = new Set(builderNodes.map((n) => n.nodeKey));
+    let seq = builderNodes.length + 1;
+    while (taken.has(`${item.type}_${seq}`)) seq++;
+    const key = `${item.type}_${seq}`;
     const last = builderNodes[builderNodes.length - 1];
+    // Grid full: place under the lowest node rather than on top of the first one
     let posX = 24;
-    let posY = 24;
+    let posY = builderNodes.length
+      ? Math.max(...builderNodes.map((n) => n.positionY ?? 24)) + 126
+      : 24;
     for (let slot = 0; slot < 40; slot++) {
       const candidateX = 24 + (slot % 3) * 240;
       const candidateY = 24 + Math.floor(slot / 3) * 126;

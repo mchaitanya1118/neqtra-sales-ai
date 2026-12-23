@@ -1,5 +1,24 @@
 # NEQTRA AI — NEXT DEVELOPMENT BACKLOG (POST-AUDIT ROADMAP)
 
+> **Status as of 2026-12-22.** Checked against the current code:
+>
+> | # | Item | Status |
+> |---|---|---|
+> | 1 | Real channel transport in `sendMessage()` | Done for Gmail, Outlook, Smartlead, Instantly, Lemlist; LinkedIn partners and SMTP still open |
+> | 2 | Hardcoded billing webhook fallback secrets | Done (raw-body verification, fails closed) |
+> | 3 | Decrement `creditsRemaining` on AI usage | Done (atomic reservation and refund in `ai.runtime.ts`) |
+> | 4 | Per-integration webhook secrets | Done |
+> | 5 | BullMQ / Redis workers | Done |
+> | 6 | Live calendar free/busy and event creation | Code done; needs live OAuth verification |
+> | 7 | Tier 1–5 read/write/sync | HubSpot lookup-before-create done (`upsertContact`); Slack approval alerts done; other CRMs, LinkedIn, WhatsApp, Firecrawl open |
+> | 8 | Timezone-aware working hours | Done (`lib/timezone.ts`) |
+> | 9 | Live sandbox smoke tests | Open (needs credentials) |
+> | 11 | Package unit suites | Done for ai-engine, integrations, web |
+> | 12 | Contacts modal `role="dialog"` | Done |
+> | 13 | Inbox mobile tab strip | Obsolete (inbox redesigned) |
+>
+> Also added on 2026-12-22: Redis-backed API rate limiting (`middleware/http-rate-limit.ts`), Sentry error reporting (off until `SENTRY_DSN` is set), and neural knowledge embeddings with local fallback (`knowledge-search.service.ts`, `POST /api/v1/knowledge/reindex`).
+
 Prioritized from real defects and unverified gaps observed during Audits 1–6.
 
 ---

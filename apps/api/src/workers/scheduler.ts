@@ -12,6 +12,7 @@ import {
 import { logger } from '../lib/logger.js';
 import { runTrialExpirationSweep } from '../modules/billing/trial-lifecycle.service.js';
 import { runSlaAutoEscalationSweep } from '../modules/inbox/sla.service.js';
+import { runQuietThreadFollowUpSweep } from '../modules/inbox/quiet-followup.service.js';
 import {
   pickNextRotatedMailbox,
   runBounceRateCircuitBreaker,
@@ -48,6 +49,7 @@ export interface WorkerTickSummary {
   failedDeliveries: number;
   slaEscalations: number;
   mailboxesPausedByBounce: number;
+  quietFollowUpsProcessed: number;
   lastRunAt: string;
 }
 
@@ -66,6 +68,7 @@ let lastSummary: WorkerTickSummary = {
   failedDeliveries: 0,
   slaEscalations: 0,
   mailboxesPausedByBounce: 0,
+  quietFollowUpsProcessed: 0,
   lastRunAt: new Date(0).toISOString(),
 };
 
@@ -589,6 +592,7 @@ export async function runWorkerRecoveryTick(options?: {
   //    - 14-day free trial expiration & credit freeze sweep
   let slaEscalations = 0;
   let mailboxesPausedByBounce = 0;
+  let quietFollowUpsProcessed = 0;
   if (!options?.organizationId && Date.now() - lastPeriodicGuardAt >= 5 * 60 * 1000) {
     lastPeriodicGuardAt = Date.now();
     try {
@@ -610,6 +614,18 @@ export async function runWorkerRecoveryTick(options?: {
       logger.error({ error: (err as Error).message?.slice(0, 300) }, 'mailbox.bounce_guard_failed');
     }
     try {
+      const qf = await runQuietThreadFollowUpSweep();
+      quietFollowUpsProcessed = qf.sent + qf.queued;
+      if (quietFollowUpsProcessed > 0) {
+        logger.info(
+          { sent: qf.sent, queued: qf.queued, scannedThreads: qf.scannedThreads },
+          'quiet_followup.sweep_completed'
+        );
+      }
+    } catch (err) {
+      logger.error({ error: (err as Error).message?.slice(0, 300) }, 'quiet_followup.sweep_failed');
+    }
+    try {
       await runTrialExpirationSweep();
     } catch (err) {
       logger.error({ error: (err as Error).message?.slice(0, 300) }, 'trial.expiration_sweep_failed');
@@ -625,6 +641,7 @@ export async function runWorkerRecoveryTick(options?: {
     failedDeliveries,
     slaEscalations,
     mailboxesPausedByBounce,
+    quietFollowUpsProcessed,
     lastRunAt: new Date().toISOString(),
   };
 

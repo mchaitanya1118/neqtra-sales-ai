@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { ZodError } from 'zod';
 import { AppError } from '@neqtra/shared';
 import { logger } from '../lib/logger.js';
+import { captureError } from '../lib/sentry.js';
 
 export function errorHandler(
   err: unknown,
@@ -39,6 +40,7 @@ export function errorHandler(
   }
 
   logger.error({ err, path: req.path, method: req.method }, 'Unhandled API error');
+  captureError(err, { path: req.path, method: req.method });
 
   res.status(500).json({
     success: false,

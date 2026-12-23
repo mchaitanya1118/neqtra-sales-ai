@@ -21,6 +21,7 @@ import {
   zonedToUtc,
 } from '@neqtra/integrations';
 import { recordActivityEvent } from '../../lib/activity.js';
+import { pushContactToConnectedCrms } from '../integrations/crm-sync.service.js';
 import { getAccessToken } from '../../lib/integration-auth.js';
 import { logger } from '../../lib/logger.js';
 import { realtimeBus } from '../../lib/realtime.js';
@@ -122,8 +123,9 @@ async function getBusyTimes(
   to: Date,
   except?: Pick<Meeting, 'id' | 'externalEventId'>
 ) {
-  const [page, meetings, calendar] = await Promise.all([
+  const [page, workspace, meetings, calendar] = await Promise.all([
     prisma.bookingPage.findUnique({ where: { workspaceId }, select: { extraCalendars: true } }),
+    prisma.workspace.findUnique({ where: { id: workspaceId }, select: { organizationId: true } }),
     prisma.meeting.findMany({
       where: {
         workspaceId,
@@ -132,10 +134,47 @@ async function getBusyTimes(
         endTime: { gt: from },
         ...(except ? { id: { not: except.id } } : {}),
       },
-      select: { startTime: true, endTime: true },
+      select: { startTime: true, endTime: true, hostId: true },
     }),
     findCalendar(workspaceId),
   ]);
+
+  const teamSize = workspace
+    ? Math.max(
+        1,
+        await prisma.organizationMember.count({
+          where: { organizationId: workspace.organizationId, user: { deletedAt: null } },
+        })
+      )
+    : 1;
+
+  // With multiple teammates, a slot is only busy when ALL teammates are simultaneously booked
+  let meetingBusy: Array<{ start: Date; end: Date }>;
+  if (teamSize <= 1) {
+    meetingBusy = meetings.map((m) => ({ start: m.startTime, end: m.endTime }));
+  } else {
+    const points: Array<{ t: number; delta: number }> = [];
+    for (const m of meetings) {
+      points.push({ t: m.startTime.getTime(), delta: 1 });
+      points.push({ t: m.endTime.getTime(), delta: -1 });
+    }
+    points.sort((a, b) => a.t - b.t || a.delta - b.delta);
+    meetingBusy = [];
+    let active = 0;
+    let blockStart: number | null = null;
+    for (const p of points) {
+      active += p.delta;
+      if (active >= teamSize && blockStart === null) {
+        blockStart = p.t;
+      } else if (active < teamSize && blockStart !== null) {
+        if (p.t > blockStart) {
+          meetingBusy.push({ start: new Date(blockStart), end: new Date(p.t) });
+        }
+        blockStart = null;
+      }
+    }
+  }
+
   const events = calendar
     ? await withCalendar(calendar.id, async (token) => {
         const ids = ['primary', ...(page?.extraCalendars ?? [])];
@@ -145,7 +184,7 @@ async function getBusyTimes(
       })
     : [];
   return [
-    ...meetings.map((m) => ({ start: m.startTime, end: m.endTime })),
+    ...meetingBusy,
     ...events.filter((e) => !except?.externalEventId || e.eventId !== except.externalEventId),
   ];
 }
@@ -198,13 +237,14 @@ export async function getGuestSlots(
   return (await getSlots(page, from, to, options)).filter((s) => s.available).map((s) => s.start);
 }
 
-/** Checks and saves under one lock per workspace, so two people can't get the same time. */
+/** Checks and saves under one lock per workspace, so two people can't double-book the same host. */
 function reserve<T>(
   workspaceId: string,
   start: Date,
   end: Date,
   save: (tx: Prisma.TransactionClient) => Promise<T>,
-  exceptId?: string
+  exceptId?: string,
+  hostId?: string | null
 ): Promise<T> {
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`meetings:${workspaceId}`}))`;
@@ -214,6 +254,7 @@ function reserve<T>(
         ...HOLDING,
         startTime: { lt: end },
         endTime: { gt: start },
+        ...(hostId ? { hostId } : {}),
         ...(exceptId ? { id: { not: exceptId } } : {}),
       },
       select: { id: true },
@@ -227,9 +268,36 @@ async function assertFree(
   workspaceId: string,
   start: Date,
   end: Date,
-  except?: Pick<Meeting, 'id' | 'externalEventId'>
+  except?: Pick<Meeting, 'id' | 'externalEventId'>,
+  hostId?: string | null
 ) {
-  const busy = await getBusyTimes(workspaceId, start, end, except);
+  const [page, meetings, calendar] = await Promise.all([
+    prisma.bookingPage.findUnique({ where: { workspaceId }, select: { extraCalendars: true } }),
+    prisma.meeting.findMany({
+      where: {
+        workspaceId,
+        ...HOLDING,
+        startTime: { lt: end },
+        endTime: { gt: start },
+        ...(hostId ? { hostId } : {}),
+        ...(except ? { id: { not: except.id } } : {}),
+      },
+      select: { startTime: true, endTime: true },
+    }),
+    findCalendar(workspaceId),
+  ]);
+  const events = calendar
+    ? await withCalendar(calendar.id, async (token) => {
+        const ids = ['primary', ...(page?.extraCalendars ?? [])];
+        return (
+          await Promise.all(ids.map((id) => fetchCalendarBusyTimes(token, start, end, id)))
+        ).flat();
+      })
+    : [];
+  const busy = [
+    ...meetings.map((m) => ({ start: m.startTime, end: m.endTime })),
+    ...events.filter((e) => !except?.externalEventId || e.eventId !== except.externalEventId),
+  ];
   if (busy.some((b) => b.start < end && b.end > start)) throw slotTaken();
 }
 
@@ -263,16 +331,41 @@ async function isMember(organizationId: string, userId: string) {
 }
 
 /**
- * Who takes a meeting: the chosen person, else the one set for this kind of meeting, else whoever
- * already handles the customer, else whoever books it, else the account's owner.
+ * Availability-aware teammate assignment:
+ * 1. Explicit `hostId` (if free at [start, end]).
+ * 2. Preferred host (meetingType.hostId, conversation.assignedToId, lead.ownerId, actorId) ONLY if free.
+ * 3. Otherwise, round-robin among all active org teammates who have NO overlapping meeting at [start, end],
+ *    picking the available teammate with the fewest upcoming meetings.
  */
 async function chooseHost(input: BookInput): Promise<string | null> {
-  const { organizationId, workspaceId, guest } = input;
-  if (input.hostId) {
-    if (await isMember(organizationId, input.hostId)) return input.hostId;
-    throw new ValidationError('That person is not in your team.');
-  }
-  const [type, conversation, lead, owner] = await Promise.all([
+  const { organizationId, workspaceId, guest, start, end } = input;
+
+  const [members, overlapping, upcomingCounts, type, conversation, lead] = await Promise.all([
+    prisma.organizationMember.findMany({
+      where: { organizationId, user: { deletedAt: null } },
+      select: { userId: true, role: true },
+      orderBy: { createdAt: 'asc' },
+    }),
+    prisma.meeting.findMany({
+      where: {
+        organizationId,
+        ...HOLDING,
+        hostId: { not: null },
+        startTime: { lt: end },
+        endTime: { gt: start },
+      },
+      select: { hostId: true },
+    }),
+    prisma.meeting.groupBy({
+      by: ['hostId'],
+      where: {
+        organizationId,
+        ...HOLDING,
+        hostId: { not: null },
+        endTime: { gt: new Date() },
+      },
+      _count: { _all: true },
+    }),
     input.meetingTypeId
       ? prisma.meetingType.findUnique({ where: { id: input.meetingTypeId } })
       : null,
@@ -291,16 +384,45 @@ async function chooseHost(input: BookInput): Promise<string | null> {
       },
       orderBy: { createdAt: 'desc' },
     }),
-    prisma.organizationMember.findFirst({
-      where: { organizationId, role: 'ORG_OWNER', user: { deletedAt: null } },
-      orderBy: { createdAt: 'asc' },
-    }),
   ]);
-  for (const id of [type?.hostId, conversation?.assignedToId, lead?.ownerId, input.actorId]) {
-    // Someone may have left the team since
-    if (id && (await isMember(organizationId, id))) return id;
+
+  const memberIds = new Set(members.map((m) => m.userId));
+  const busyHosts = new Set(overlapping.map((m) => m.hostId).filter(Boolean) as string[]);
+
+  if (input.hostId) {
+    if (!memberIds.has(input.hostId)) {
+      throw new ValidationError('That person is not in your team.');
+    }
+    if (busyHosts.has(input.hostId)) {
+      throw slotTaken();
+    }
+    return input.hostId;
   }
-  return owner?.userId ?? null;
+
+  // Prefer an existing owner/assignee ONLY when they are free at the requested time
+  for (const id of [type?.hostId, conversation?.assignedToId, lead?.ownerId, input.actorId]) {
+    if (id && memberIds.has(id) && !busyHosts.has(id)) {
+      return id;
+    }
+  }
+
+  // Otherwise assign the available teammate with the fewest upcoming meetings (fair round-robin)
+  const loadByHost = new Map<string, number>();
+  for (const row of upcomingCounts) {
+    if (row.hostId) loadByHost.set(row.hostId, row._count._all);
+  }
+  const availableMembers = members
+    .filter((m) => !busyHosts.has(m.userId))
+    .sort((a, b) => (loadByHost.get(a.userId) ?? 0) - (loadByHost.get(b.userId) ?? 0));
+
+  if (availableMembers.length > 0) {
+    return availableMembers[0].userId;
+  }
+
+  if (members.length > 0) {
+    throw slotTaken();
+  }
+  return null;
 }
 
 /** The guest, and the assigned person unless it is their own calendar. */
@@ -327,31 +449,38 @@ function calendarPeople(
 export async function bookMeeting(input: BookInput): Promise<Meeting> {
   const { organizationId, workspaceId, start, end, guest } = input;
   const hostId = await chooseHost(input);
-  await assertFree(workspaceId, start, end);
+  await assertFree(workspaceId, start, end, undefined, hostId);
   const [calendar, contact] = await Promise.all([findCalendar(workspaceId), findContact(hostId)]);
   const manageToken = guest ? crypto.randomBytes(24).toString('base64url') : null;
 
-  let meeting = await reserve(workspaceId, start, end, (tx) =>
-    tx.meeting.create({
-      data: {
-        organizationId,
-        workspaceId,
-        leadId: input.leadId ?? null,
-        conversationId: input.conversationId ?? null,
-        title: input.title,
-        description: input.notes || null,
-        startTime: start,
-        endTime: end,
-        timezone: input.timezone,
-        guestName: guest?.name ?? null,
-        guestEmail: guest?.email ?? null,
-        guestTimezone: guest?.timezone ?? null,
-        meetingTypeId: input.meetingTypeId ?? null,
-        hostId,
-        manageToken,
-        idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
-      },
-    })
+  let meeting = await reserve(
+    workspaceId,
+    start,
+    end,
+    (tx) =>
+      tx.meeting.create({
+        data: {
+          organizationId,
+          workspaceId,
+          leadId: input.leadId ?? null,
+          conversationId: input.conversationId ?? null,
+          title: input.title,
+          description: input.notes || null,
+          status: calendar ? 'PROPOSED' : 'CONFIRMED',
+          startTime: start,
+          endTime: end,
+          timezone: input.timezone,
+          guestName: guest?.name ?? null,
+          guestEmail: guest?.email ?? null,
+          guestTimezone: guest?.timezone ?? null,
+          meetingTypeId: input.meetingTypeId ?? null,
+          hostId,
+          manageToken,
+          idempotencyKey: input.idempotencyKey ?? crypto.randomUUID(),
+        },
+      }),
+    undefined,
+    hostId
   );
 
   if (calendar) {
@@ -390,10 +519,31 @@ export async function bookMeeting(input: BookInput): Promise<Meeting> {
   const leadId = meeting.leadId ?? (await linkLead(input));
   if (leadId) {
     meeting = await prisma.meeting.update({ where: { id: meeting.id }, data: { leadId } });
+    if (hostId) {
+      await prisma.lead.updateMany({
+        where: { id: leadId, ownerId: null },
+        data: { ownerId: hostId },
+      });
+    }
     await advanceLead(leadId);
   }
   await announce(meeting, input.actorId, input.actorId ? 'Meeting booked' : 'New booking');
   if (!input.detailsInReply) await sendDetailsIfWanted(meeting, input.actorId);
+  if (leadId) {
+    void prisma.lead
+      .findUnique({ where: { id: leadId }, select: { contactId: true } })
+      .then((l) => {
+        if (!l?.contactId) return;
+        return pushContactToConnectedCrms({
+          organizationId: meeting.organizationId,
+          workspaceId: meeting.workspaceId,
+          contactId: l.contactId,
+          note: `Booked meeting: ${meeting.title} (${meeting.startTime.toISOString()})`,
+          triggerEvent: 'meeting.booked',
+        });
+      })
+      .catch(() => {});
+  }
   return prisma.meeting.findUniqueOrThrow({ where: { id: meeting.id } });
 }
 
@@ -751,7 +901,7 @@ export async function getBookingContext(input: {
 }): Promise<{ instructions: string; proposal: MeetingProposal | null } | null> {
   const { workspaceId, guest, readChosenTime } = input;
   const page = await prisma.bookingPage.findUnique({ where: { workspaceId } });
-  if (!page?.enabled || !page.offerInReplies || !(await findCalendar(workspaceId))) return null;
+  if (!page?.enabled || !page.offerInReplies) return null;
   const [type] = await listMeetingTypes(workspaceId, true);
   if (!type) return null;
   const { timezone } = page;

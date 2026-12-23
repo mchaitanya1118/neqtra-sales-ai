@@ -101,9 +101,13 @@ export const PROVIDER_CATALOG: ProviderCapabilityMeta[] = [
     authMethod: 'oauth2',
     requiredEnvVars: ['SLACK_CLIENT_ID', 'SLACK_CLIENT_SECRET'],
     capabilities: { notifications: true },
-    credentialFields: [{ key: 'botToken', label: 'Bot token', placeholder: 'xoxb-...', secret: true }],
+    credentialFields: [
+      { key: 'botToken', label: 'Bot token', placeholder: 'xoxb-...', secret: true },
+      { key: 'approvalChannel', label: 'Channel for approval alerts', placeholder: '#sales-approvals' },
+    ],
     keyUrl: 'https://api.slack.com/apps',
-    setupInstructions: 'Copy the Bot User OAuth Token (xoxb-...) from your Slack app.',
+    setupInstructions:
+      'Copy the Bot User OAuth Token (xoxb-...) from your Slack app, give it the chat:write scope, and invite the bot to the alerts channel.',
   },
   {
     provider: 'HUBSPOT',

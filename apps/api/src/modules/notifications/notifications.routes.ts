@@ -18,6 +18,7 @@ import {
 
 import { verifyApproveToken, type ApproveTokenPayload } from '../../lib/jwt.js';
 import { approveReply } from '../ai/approvals.js';
+import { sendTestSlackAlert } from './slack-alerts.js';
 import { isPushService, PUSH_TYPES, sendPush, vapidKeys } from './push.js';
 
 const MAX_DEVICES = 10;
@@ -209,6 +210,30 @@ notificationsRouter.post('/:id/read', async (req: AuthenticatedRequest, res, nex
       data: { readAt: new Date() },
     });
     res.json({ success: true, data: updated });
+  } catch (err) {
+    next(err);
+  }
+});
+
+notificationsRouter.post('/test-slack', async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const workspaceId = req.tenant!.workspaceId;
+    if (!workspaceId) {
+      throw new AppError(400, 'WORKSPACE_REQUIRED', 'Select a workspace before testing Slack alerts.');
+    }
+    const { webhookUrl } = z
+      .object({ webhookUrl: z.string().trim().url().optional() })
+      .parse(req.body ?? {});
+
+    const result = await sendTestSlackAlert({
+      organizationId: req.tenant!.organizationId,
+      workspaceId,
+      webhookUrl,
+    });
+    if (!result.posted) {
+      throw new AppError(502, 'SLACK_TEST_FAILED', result.error ?? 'Slack rejected the test notification.');
+    }
+    res.json({ success: true, data: { posted: true } });
   } catch (err) {
     next(err);
   }

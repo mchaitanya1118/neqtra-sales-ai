@@ -23,6 +23,8 @@ export interface HumanSendInput {
   senderUserId: string | null;
   bodyText: string;
   bodyHtml?: string;
+  cc?: string[];
+  bcc?: string[];
   attachments?: { fileName: string; mimeType: string; sizeBytes: number; storageKey: string }[];
   /** Client-supplied key; retries with the same key never send twice. */
   idempotencyKey?: string;
@@ -88,7 +90,13 @@ export async function sendHumanMessage(input: HumanSendInput): Promise<{
       conversationId: conversation.id,
       eventType: 'MESSAGE_SENT',
       title: `Reply sent via ${result.message?.providerName ?? conversation.channel}`,
-      description: input.bodyText.slice(0, 140),
+      description: [
+        input.cc?.length ? `CC: ${input.cc.join(', ')}` : '',
+        input.bcc?.length ? `BCC: ${input.bcc.join(', ')}` : '',
+        input.bodyText.slice(0, 140),
+      ]
+        .filter(Boolean)
+        .join(' · '),
     });
     if (result.message) {
       realtimeBus.emit(
@@ -131,7 +139,14 @@ async function viaOutbox(input: HumanSendInput, conversation: ConversationWithCo
     workspaceId: conversation.workspaceId,
     idempotencyScope: input.workspaceId ?? ORG_SCOPE,
     idempotencyKey: key,
-    payloadHash: hashPayload([conversation.id, input.bodyText, input.bodyHtml ?? null, input.attachments ?? []]),
+    payloadHash: hashPayload([
+      conversation.id,
+      input.bodyText,
+      input.bodyHtml ?? null,
+      input.cc ?? [],
+      input.bcc ?? [],
+      input.attachments ?? [],
+    ]),
     source: input.source,
     contactId: conversation.contactId,
     conversationId: conversation.id,
@@ -142,7 +157,11 @@ async function viaOutbox(input: HumanSendInput, conversation: ConversationWithCo
     bodyText: input.bodyText,
     bodyHtml: input.bodyHtml ?? null,
     threadId: conversation.externalThreadId,
-    metadata: input.attachments?.length ? { attachments: input.attachments } : {},
+    metadata: {
+      ...(input.attachments?.length ? { attachments: input.attachments } : {}),
+      ...(input.cc?.length ? { cc: input.cc } : {}),
+      ...(input.bcc?.length ? { bcc: input.bcc } : {}),
+    },
   });
   const message = r.messageId ? await prisma.message.findUnique({ where: { id: r.messageId }, include: messageInclude }) : null;
   if (r.outcome === 'BLOCKED') throw blockedError(r.blocked!);

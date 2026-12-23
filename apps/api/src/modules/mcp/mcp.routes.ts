@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { prisma, type Prisma } from '@neqtra/database';
-import { rankKnowledgeChunks } from '@neqtra/ai-engine';
+import { searchKnowledge } from '../knowledge/knowledge-search.service.js';
 import { hasApiKeyScope, requireApiKey, type ApiKeyRequest } from '../../middleware/api-key.js';
 import { processIncomingMessageLifecycle } from '../ai/agent-lifecycle.service.js';
 import { AppError, NotFoundError } from '@neqtra/shared';
@@ -635,28 +635,12 @@ mcpRouter.post('/', requireApiKey, async (req: ApiKeyRequest, res) => {
 
         case 'search_knowledge': {
           const query = typeof args.query === 'string' ? args.query : '';
-          const chunks = await prisma.knowledgeChunk.findMany({
-            where: {
-              organizationId: ctx.organizationId,
-              document: {
-                ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}),
-                status: 'READY',
-              },
-            },
-            include: { document: { select: { id: true, title: true } } },
-            take: 100,
-          });
-          payload = rankKnowledgeChunks(
+          payload = await searchKnowledge({
+            organizationId: ctx.organizationId,
+            workspaceId: ctx.workspaceId,
             query,
-            chunks.map((c) => ({
-              documentId: c.document.id,
-              documentTitle: c.document.title,
-              chunkIndex: c.chunkIndex,
-              content: c.content,
-              embedding: Array.isArray(c.embeddingJson) ? (c.embeddingJson as number[]) : null,
-            })),
-            5
-          );
+            topK: 5,
+          });
           break;
         }
 

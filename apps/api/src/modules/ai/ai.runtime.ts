@@ -5,6 +5,8 @@ import {
   AIProviderError,
   DEFAULT_MODELS,
   HttpAIProviderTransport,
+  supportsEmbeddings,
+  type EmbeddingProviderConfig,
   type AICompletionRequest,
   type AICompletionResponse,
   type AICompletionTransport,
@@ -20,7 +22,7 @@ import { logger } from '../../lib/logger.js';
 import { evaluateOrganizationTrial } from '../billing/trial-lifecycle.service.js';
 
 /** Every AI provider call (tenant or platform configured) goes through the outbound boundary. */
-const aiProviderFetch: ProviderFetch = (url, init, { providerType }) =>
+export const aiProviderFetch: ProviderFetch = (url, init, { providerType }) =>
   secureFetch(url, {
     ...(init as SecureFetchInit),
     allowPrivateNetwork: allowsPrivateNetworkFor(providerType),
@@ -237,6 +239,46 @@ export async function resolveProviderRuntimeConfig(input: {
     timeoutMs: provider.timeoutMs,
     temperature: input.temperature ?? provider.defaultTemperature,
     maxOutputTokens: Math.min(input.maxOutputTokens ?? 800, provider.maxTokensLimit),
+  };
+}
+
+/**
+ * Picks the provider used to embed knowledge: the organization's own ready providers first,
+ * then the built-in ones, skipping any without an embeddings API (Anthropic, ChatGPT plan).
+ * Returns null when none is available, so callers fall back to local ranking.
+ */
+export async function resolveEmbeddingProviderConfig(
+  organizationId: string
+): Promise<EmbeddingProviderConfig | null> {
+  if (process.env.EMBEDDINGS_DISABLED === 'true') return null;
+  // Tests never call real providers unless a test opts in
+  if (env.NODE_ENV === 'test' && process.env.EMBEDDINGS_IN_TESTS !== 'true') return null;
+  const providers = await prisma.aIProvider.findMany({
+    where: { OR: [{ organizationId }, { organizationId: null }], isEnabled: true },
+  });
+  providers.sort(
+    (a, b) =>
+      Number(Boolean(b.organizationId)) - Number(Boolean(a.organizationId)) ||
+      Number(b.isDefault) - Number(a.isDefault)
+  );
+  const provider = providers.find(
+    (p) =>
+      supportsEmbeddings(p.type as ProviderKind) &&
+      !usesChatgptPlan(p) &&
+      isProviderReady(p) &&
+      // The built-in Ollama entry says nothing about Ollama being installed
+      !(p.type === 'OLLAMA' && !p.organizationId && !process.env.OLLAMA_BASE_URL)
+  );
+  if (!provider) return null;
+  return {
+    providerType: provider.type as ProviderKind,
+    apiKey: provider.encryptedApiKey
+      ? decryptSecret(provider.encryptedApiKey, env.ENCRYPTION_KEY)
+      : getEnvApiKey(provider.type),
+    baseUrl:
+      provider.baseUrl || (provider.type === 'OLLAMA' ? process.env.OLLAMA_BASE_URL : null),
+    modelKey: process.env[`EMBEDDING_MODEL_${provider.type}`] || null,
+    timeoutMs: provider.timeoutMs,
   };
 }
 

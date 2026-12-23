@@ -806,27 +806,56 @@ const hubspotAdapter: ProviderAdapter = {
       };
     });
   },
+  /**
+   * Looks the contact up by email first and updates it, so a sync never creates duplicates.
+   * A 409 from a concurrent create carries the existing id, which is then updated instead.
+   */
   async upsertContact(c, contact) {
+    const headers = { Authorization: `Bearer ${c.apiKey}`, 'Content-Type': 'application/json' };
+    const properties: Record<string, string> = { email: contact.email };
+    if (contact.firstName) properties.firstname = contact.firstName;
+    if (contact.lastName) properties.lastname = contact.lastName;
+    if (contact.company) properties.company = contact.company;
+    if (contact.jobTitle) properties.jobtitle = contact.jobTitle;
+
+    const update = async (id: string) => {
+      const res = await resilientFetchJson<{ id?: string; message?: string }>(
+        `https://api.hubapi.com/crm/v3/objects/contacts/${encodeURIComponent(id)}`,
+        { provider: 'HUBSPOT', method: 'PATCH', headers, body: JSON.stringify({ properties }) }
+      );
+      return res.ok
+        ? { ok: true, externalId: id }
+        : { ok: false, error: res.data?.message || `HubSpot HTTP ${res.status}` };
+    };
+
+    if (contact.email) {
+      const found = await resilientFetchJson<{ results?: Array<{ id?: string }> }>(
+        'https://api.hubapi.com/crm/v3/objects/contacts/search',
+        {
+          provider: 'HUBSPOT',
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            filterGroups: [
+              { filters: [{ propertyName: 'email', operator: 'EQ', value: contact.email.toLowerCase() }] },
+            ],
+            properties: ['email'],
+            limit: 1,
+          }),
+        }
+      );
+      const existingId = found.ok ? found.data?.results?.[0]?.id : undefined;
+      if (existingId) return update(String(existingId));
+    }
+
     const res = await resilientFetchJson<{ id?: string; message?: string }>(
       'https://api.hubapi.com/crm/v3/objects/contacts',
-      {
-        provider: 'HUBSPOT',
-        method: 'POST',
-        headers: { Authorization: `Bearer ${c.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          properties: {
-            email: contact.email,
-            firstname: contact.firstName ?? '',
-            lastname: contact.lastName ?? '',
-            company: contact.company ?? '',
-            jobtitle: contact.jobTitle ?? '',
-          },
-        }),
-      }
+      { provider: 'HUBSPOT', method: 'POST', headers, body: JSON.stringify({ properties }) }
     );
-    return res.ok
-      ? { ok: true, externalId: res.data?.id }
-      : { ok: false, error: res.data?.message || `HubSpot HTTP ${res.status}` };
+    if (res.ok) return { ok: true, externalId: res.data?.id };
+    const conflictId = res.status === 409 ? /Existing ID:\s*(\d+)/.exec(res.data?.message ?? '')?.[1] : undefined;
+    if (conflictId) return update(conflictId);
+    return { ok: false, error: res.data?.message || `HubSpot HTTP ${res.status}` };
   },
 };
 

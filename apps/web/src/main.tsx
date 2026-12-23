@@ -7,6 +7,9 @@ import { queryClient } from './lib/query-client';
 import './index.css';
 import './phone.css';
 import { startPhoneApp } from './lib/phone-app';
+import { captureError, initSentry } from './lib/sentry';
+
+initSentry();
 
 // Polyfill crypto.randomUUID for plain-HTTP mobile LAN / iOS Home Screen contexts
 if (typeof globalThis.crypto !== 'undefined' && typeof globalThis.crypto.randomUUID !== 'function') {
@@ -45,6 +48,10 @@ class RootErrorBoundary extends React.Component<
 
   static getDerivedStateFromError(error: Error) {
     return { hasError: true, message: error?.message || 'Unexpected error' };
+  }
+
+  componentDidCatch(error: Error) {
+    captureError(error);
   }
 
   render() {

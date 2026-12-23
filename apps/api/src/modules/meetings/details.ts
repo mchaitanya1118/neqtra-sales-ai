@@ -50,12 +50,15 @@ const lines = (...all: Array<string | null | undefined | false>) => all.filter(B
 export const eventDescription = (contact: MeetingContact | null, manageToken: string | null) =>
   lines(...contactLines(contact), manageLine(manageToken));
 
-/** The link and the person, to put below an email about the meeting. Empty without a link. */
+/** The meeting summary, link (when present), and assigned teammate contact info appended below a confirmation reply. */
 export async function meetingDetails(meeting: Meeting): Promise<string> {
-  if (!meeting.meetingUrl) return '';
+  const contact = await findContact(meeting.hostId);
   return lines(
-    `Join the video call: ${meeting.meetingUrl}`,
-    ...contactLines(await findContact(meeting.hostId)),
+    '--- Meeting Confirmed ---',
+    `Meeting: ${meeting.title}`,
+    `When: ${describeWhen(meeting)}`,
+    meeting.meetingUrl ? `Join the video call: ${meeting.meetingUrl}` : '',
+    ...contactLines(contact),
     manageLine(meeting.manageToken)
   );
 }
@@ -96,7 +99,6 @@ export async function sendMeetingDetails(
     where: {
       id: meetingId,
       status: 'CONFIRMED',
-      meetingUrl: { not: null },
       guestEmail: { not: null },
       endTime: { gt: new Date() },
       detailsSentAt: again ? (previous?.detailsSentAt ?? null) : null,

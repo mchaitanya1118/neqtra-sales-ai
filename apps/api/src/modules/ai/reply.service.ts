@@ -1,9 +1,16 @@
 import { prisma, type Prisma } from '@neqtra/database';
 import { NotFoundError } from '@neqtra/shared';
-import { rankKnowledgeChunks } from '@neqtra/ai-engine';
+import { searchKnowledge } from '../knowledge/knowledge-search.service.js';
 import { resolveNotifications } from '../notifications/notify.js';
+import { notifySlackApprovalPending } from '../notifications/slack-alerts.js';
 import { getBookingContext, type MeetingProposal } from '../meetings/booking.service.js';
 import { autoAdvanceLeadStageForIntent } from '../pipelines/deal-progression.js';
+import {
+  routeAgentForWorkspace,
+  type AgentRoutingContext,
+  type MatchedScope,
+} from './agent-router.service.js';
+import { buildTwoAgentTrace } from './trace.service.js';
 import {
   enforceAgentLimits,
   enforceAIUsageBudget,
@@ -40,27 +47,25 @@ const NO_BOOKING_INTENTS = new Set([
 const agentInclude = { configuration: true, model: true, policies: true } as const;
 
 /**
- * The agent that answers a conversation: an active one set up for its channel, newest first.
- * When a person asks for a draft, an agent that isn't active yet (but not paused) will do.
+ * The agent that answers a conversation, resolved through the Multi-Agent Scope & Routing Engine:
+ *   1. SENDERS scope (exact mailbox / sender email / domain)
+ *   2. TRIGGER_KEYWORDS scope (subject + body match, any/all)
+ *   3. WORKSPACE scope (catch-all default)
+ * Within each tier: priority ASC, ACTIVE first, most recently updated.
  */
-export async function pickAgent(workspaceId: string, channel: string, activeOnly = false) {
-  const agents = await prisma.aIAgent.findMany({
-    where: {
-      workspaceId,
-      deletedAt: null,
-      status: activeOnly ? 'ACTIVE' : { in: ['ACTIVE', 'TESTING', 'DRAFT'] },
-    },
-    include: agentInclude,
-    orderBy: { createdAt: 'desc' },
+export async function pickAgent(
+  workspaceId: string,
+  channel: string,
+  activeOnly = false,
+  routingContext?: AgentRoutingContext
+) {
+  const { agent } = await routeAgentForWorkspace({
+    workspaceId,
+    channel,
+    activeOnly,
+    routingContext,
   });
-  const handles = (agent: (typeof agents)[number]) => {
-    const channels = agent.configuration?.connectedChannels ?? [];
-    return !channels.length || channels.includes(channel);
-  };
-  if (activeOnly) return agents.find(handles) ?? null;
-  const rank = (agent: (typeof agents)[number]) =>
-    Number(agent.status === 'ACTIVE') * 2 + Number(handles(agent));
-  return agents.sort((a, b) => rank(b) - rank(a))[0] ?? null;
+  return agent;
 }
 
 /** Classifies the latest customer message, rescores the lead and drafts a reply. Sends nothing. */
@@ -79,13 +84,43 @@ export async function composeReply(input: ComposeReplyInput) {
   if (!found) throw new NotFoundError('Conversation');
   const conversation = { ...found, messages: [...found.messages].reverse() };
 
-  const agent = input.agentId
-    ? await prisma.aIAgent.findFirst({
-        where: { id: input.agentId, workspaceId: conversation.workspaceId, deletedAt: null },
-        include: agentInclude,
-      })
-    : await pickAgent(conversation.workspaceId, conversation.channel, input.activeAgentOnly);
-  if (input.agentId && !agent) throw new NotFoundError('AIAgent');
+  const latestInboundMsg = [...conversation.messages].reverse().find((m) => m.direction === 'INBOUND');
+  const latestInbound =
+    latestInboundMsg?.bodyText ??
+    conversation.subject ??
+    'General inquiry';
+
+  const routingContext: AgentRoutingContext = {
+    channel: conversation.channel,
+    subject: conversation.subject,
+    bodyText: latestInboundMsg?.bodyText ?? '',
+    fromEmail: conversation.contact.email,
+    toEmail: latestInboundMsg?.recipientAddress ?? null,
+    mailboxEmail: latestInboundMsg?.recipientAddress ?? null,
+  };
+
+  let agent = null;
+  let routing: { matchedScope: MatchedScope; matchedRule: string | null } = {
+    matchedScope: 'NONE',
+    matchedRule: null,
+  };
+  if (input.agentId) {
+    agent = await prisma.aIAgent.findFirst({
+      where: { id: input.agentId, workspaceId: conversation.workspaceId, deletedAt: null },
+      include: agentInclude,
+    });
+    if (!agent) throw new NotFoundError('AIAgent');
+    routing = { matchedScope: 'EXPLICIT', matchedRule: `explicit:${agent.id}` };
+  } else {
+    const routed = await routeAgentForWorkspace({
+      workspaceId: conversation.workspaceId,
+      channel: conversation.channel,
+      activeOnly: input.activeAgentOnly,
+      routingContext,
+    });
+    agent = routed.agent;
+    routing = { matchedScope: routed.matchedScope, matchedRule: routed.matchedRule };
+  }
 
   await enforceAIUsageBudget(conversation.organizationId, conversation.workspaceId);
   if (agent) await enforceAgentLimits(agent);
@@ -97,11 +132,6 @@ export async function composeReply(input: ComposeReplyInput) {
     temperature: agent?.configuration?.temperature,
     maxOutputTokens: agent?.configuration?.maxOutputTokens,
   });
-
-  const latestInbound =
-    [...conversation.messages].reverse().find((m) => m.direction === 'INBOUND')?.bodyText ??
-    conversation.subject ??
-    'General inquiry';
 
   const engine = getAIEngine();
   const {
@@ -196,25 +226,12 @@ export async function composeReply(input: ComposeReplyInput) {
   }
 
   // Retrieve tenant-isolated RAG knowledge
-  const chunks = await prisma.knowledgeChunk.findMany({
-    where: {
-      organizationId: conversation.organizationId,
-      document: { workspaceId: conversation.workspaceId, status: 'READY' },
-    },
-    include: { document: { select: { id: true, title: true } } },
-    take: 120,
+  const citations = await searchKnowledge({
+    organizationId: conversation.organizationId,
+    workspaceId: conversation.workspaceId,
+    query: latestInbound,
+    topK: 4,
   });
-  const citations = rankKnowledgeChunks(
-    latestInbound,
-    chunks.map((c) => ({
-      documentId: c.document.id,
-      documentTitle: c.document.title,
-      chunkIndex: c.chunkIndex,
-      content: c.content,
-      embedding: Array.isArray(c.embeddingJson) ? (c.embeddingJson as number[]) : null,
-    })),
-    4
-  );
 
   const contactName =
     `${conversation.contact.firstName} ${conversation.contact.lastName ?? ''}`.trim();
@@ -255,11 +272,43 @@ export async function composeReply(input: ComposeReplyInput) {
     ? `Company research context for ${brief.companyName ?? conversation.contact.company ?? 'this prospect'} (${brief.industry ?? 'B2B'}): ${brief.companySummary}${brief.valueProposition ? ` Positioning: ${brief.valueProposition}.` : ''}`
     : undefined;
 
+  const wizardRules = (agent?.configuration?.automationRules ?? null) as {
+    company?: { name?: string; website?: string; does?: string; sells?: string };
+    knowledgeResources?: Array<{ type?: string; title?: string; url?: string }>;
+    faqText?: string;
+    behaviour?: { customInstructionsEnabled?: boolean; customInstructions?: string };
+    replyLanguage?: string;
+    mainObjective?: string;
+  } | null;
+
+  const wizardContext = [
+    wizardRules?.company?.name
+      ? `COMPANY PROFILE:\nName: ${wizardRules.company.name}${wizardRules.company.website ? ` (${wizardRules.company.website})` : ''}${wizardRules.company.does ? `\nWhat we do: ${wizardRules.company.does}` : ''}${wizardRules.company.sells ? `\nWhat we sell: ${wizardRules.company.sells}` : ''}`
+      : '',
+    wizardRules?.mainObjective ? `MAIN OBJECTIVE: ${wizardRules.mainObjective}` : '',
+    wizardRules?.replyLanguage && wizardRules.replyLanguage !== 'English'
+      ? `REPLY LANGUAGE: Always reply in ${wizardRules.replyLanguage}.`
+      : '',
+    wizardRules?.knowledgeResources?.length
+      ? `APPROVED RESOURCES YOU MAY SHARE:\n${wizardRules.knowledgeResources
+          .filter((r) => r.title && r.url)
+          .map((r) => `- [${r.type ?? 'Resource'}] ${r.title}: ${r.url}`)
+          .join('\n')}`
+      : '',
+    wizardRules?.faqText?.trim() ? `APPROVED FAQ:\n${wizardRules.faqText.trim().slice(0, 3000)}` : '',
+    wizardRules?.behaviour?.customInstructionsEnabled && wizardRules?.behaviour?.customInstructions?.trim()
+      ? `CUSTOM INSTRUCTIONS:\n${wizardRules.behaviour.customInstructions.trim()}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
   const { reply, completion: repComp } = await engine.generateReply({
     config: runtime,
     systemInstructions: [
       agent?.configuration?.systemInstructions ??
         'You are a helpful B2B sales specialist. Only use approved company knowledge.',
+      wizardContext,
       briefContext,
       booking?.instructions,
       input.extraInstructions,
@@ -297,6 +346,26 @@ export async function composeReply(input: ComposeReplyInput) {
     },
   });
 
+  const buildTrace = (autonomousOutcome: string | null = null) =>
+    buildTwoAgentTrace({
+      execution: {
+        agentId: agent?.id ?? null,
+        agent: agent ? { id: agent.id, name: agent.name } : null,
+        modelKey: repComp.modelKey,
+        providerType: repComp.providerType,
+        latencyMs,
+        structuredOutput: {
+          classification,
+          safety,
+          routing,
+          autonomousOutcome,
+        },
+        createdAt: new Date(),
+      },
+      draft,
+      fallbackAgent: agent ? { id: agent.id, name: agent.name } : null,
+    });
+
   const recordExecution = async (autonomousOutcome: string) => {
     if (!agent) return;
     await prisma.agentExecution.create({
@@ -315,6 +384,7 @@ export async function composeReply(input: ComposeReplyInput) {
         structuredOutput: {
           classification,
           safety,
+          routing,
           autonomousOutcome,
         } as unknown as Prisma.InputJsonValue,
       },
@@ -322,7 +392,7 @@ export async function composeReply(input: ComposeReplyInput) {
   };
 
   const proposal = booking?.proposal ?? null;
-  return { ...base, generated: { reply, draft, citations, recordExecution, proposal } };
+  return { ...base, routing, generated: { reply, draft, citations, recordExecution, buildTrace, proposal } };
 }
 
 /** Drops drafts that still wait for approval, so one thread never gets two answers. */
@@ -353,5 +423,12 @@ export async function queueForApproval(draft: {
       data: { status: 'AWAITING_APPROVAL' },
     }),
   ]);
+  void notifySlackApprovalPending({
+    organizationId: draft.organizationId,
+    workspaceId: draft.workspaceId,
+    conversationId: draft.conversationId,
+    approvalId: approvalRequest.id,
+    proposedReply: draft.proposedReply,
+  });
   return approvalRequest;
 }

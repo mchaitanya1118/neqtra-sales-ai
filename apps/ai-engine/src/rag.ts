@@ -93,9 +93,16 @@ export function rankKnowledgeChunks(
     content: string;
     embedding?: number[] | null;
   }>,
-  topK = 4
+  topK = 4,
+  /**
+   * A neural embedding of the query. When given, chunks whose embedding has the same length
+   * (from the same model, which the caller ensures) are compared against it; others fall back
+   * to the local hashed embedding.
+   */
+  queryEmbedding?: number[] | null
 ): KnowledgeCitation[] {
-  const queryVec = computeLocalEmbedding(query);
+  const localQueryVec = computeLocalEmbedding(query);
+  const neuralDim = queryEmbedding?.length ?? 0;
   const queryTerms = new Set(
     query
       .toLowerCase()
@@ -105,11 +112,16 @@ export function rankKnowledgeChunks(
   );
 
   const scored = candidates.map((c) => {
-    const emb =
-      Array.isArray(c.embedding) && c.embedding.length === EMBEDDING_DIM
-        ? c.embedding
-        : computeLocalEmbedding(c.content);
-    const vecSim = cosineSimilarity(queryVec, emb);
+    const hasNeural =
+      neuralDim > 0 && Array.isArray(c.embedding) && c.embedding.length === neuralDim;
+    const vecSim = hasNeural
+      ? Math.max(0, cosineSimilarity(queryEmbedding!, c.embedding!))
+      : cosineSimilarity(
+          localQueryVec,
+          Array.isArray(c.embedding) && c.embedding.length === EMBEDDING_DIM
+            ? c.embedding
+            : computeLocalEmbedding(c.content)
+        );
 
     // Hybrid keyword overlap boost for exact product/pricing terms
     const lower = c.content.toLowerCase();
@@ -118,7 +130,10 @@ export function rankKnowledgeChunks(
       if (lower.includes(term)) termHits++;
     }
     const lexSim = queryTerms.size > 0 ? termHits / queryTerms.size : 0;
-    const score = Number((vecSim * 0.65 + lexSim * 0.35).toFixed(4));
+    // Neural similarity understands meaning, so it carries more weight than the hashed one
+    const score = Number(
+      (hasNeural ? vecSim * 0.8 + lexSim * 0.2 : vecSim * 0.65 + lexSim * 0.35).toFixed(4)
+    );
 
     return {
       documentId: c.documentId,

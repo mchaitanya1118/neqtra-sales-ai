@@ -34,6 +34,14 @@ const envSchema = z
       .enum(['true', 'false'])
       .default('false')
       .transform((v) => v === 'true'),
+    // Requests per minute. External API/MCP count per API key; webhooks and app count per IP.
+    RATE_LIMIT_EXTERNAL_PER_MIN: z.coerce.number().int().positive().default(120),
+    RATE_LIMIT_WEBHOOKS_PER_MIN: z.coerce.number().int().positive().default(300),
+    RATE_LIMIT_APP_PER_MIN: z.coerce.number().int().positive().default(1000),
+    // Error reporting. Leave empty to turn Sentry off.
+    SENTRY_DSN: z.string().default(''),
+    SENTRY_ENVIRONMENT: z.string().default(''),
+    SENTRY_TRACES_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(0),
     ENCRYPTION_KEY: z
       .string()
       .regex(/^[0-9a-fA-F]{64}$/, 'ENCRYPTION_KEY must be a 64-char hex string')

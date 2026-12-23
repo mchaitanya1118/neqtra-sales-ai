@@ -268,12 +268,18 @@ export function ContactsPage() {
         <div
           className="fixed inset-0 z-50 bg-[#111827]/35 flex items-center justify-center p-4"
           onClick={() => setCreateOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setCreateOpen(false);
+          }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-contact-title"
             className="w-full max-w-md bg-white border border-[#E5E7EB] rounded-xl shadow-elevated p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-semibold text-[#111827]">Add Contact</h3>
+            <h3 id="add-contact-title" className="text-sm font-semibold text-[#111827]">Add Contact</h3>
             <div className="grid grid-cols-2 gap-3">
               <Input
                 label="First Name"
@@ -336,12 +342,18 @@ export function ContactsPage() {
         <div
           className="fixed inset-0 z-50 bg-[#111827]/35 flex items-center justify-center p-4"
           onClick={() => setImportOpen(false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setImportOpen(false);
+          }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="import-contacts-title"
             className="w-full max-w-lg bg-white border border-[#E5E7EB] rounded-xl shadow-elevated p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-sm font-semibold text-[#111827]">Import Contacts via CSV</h3>
+            <h3 id="import-contacts-title" className="text-sm font-semibold text-[#111827]">Import Contacts via CSV</h3>
             <textarea
               rows={6}
               value={csvText}

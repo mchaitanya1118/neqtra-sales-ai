@@ -177,7 +177,12 @@ export function AppShell() {
     '/app/api-keys',
   ].some((p) => location.pathname.startsWith(p));
 
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(() => location.pathname.startsWith('/app/inbox'));
+  useEffect(() => {
+    if (location.pathname.startsWith('/app/inbox')) {
+      setCollapsed(true);
+    }
+  }, [location.pathname]);
   const [sidebarTip, setSidebarTip] = useState<{ label: string; top: number; left: number } | null>(
     null
   );
@@ -552,7 +557,10 @@ export function AppShell() {
         {navVisible('/app/inbox') && (
           <NavLink
             to="/app/inbox"
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setCollapsed(true);
+            }}
             className={navLinkClass}
             title={collapsed ? navLabel('/app/inbox', 'Unified Inbox') : undefined}
           >

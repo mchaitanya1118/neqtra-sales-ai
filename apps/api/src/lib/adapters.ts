@@ -9,6 +9,8 @@ export interface OutboundMessageRequest {
   workspaceId: string;
   channel: string;
   recipientAddress: string;
+  cc?: string[];
+  bcc?: string[];
   fromEmail?: string;
   subject?: string;
   bodyText: string;
@@ -342,11 +344,23 @@ class BaseChannelAdapter implements MessagingProviderAdapter {
       };
     }
     const senderEmail = req.fromEmail ?? active.accounts[0]?.accountEmail ?? creds.fromEmail;
+    const sanitizeEmails = (list?: string[]) =>
+      Array.from(
+        new Set(
+          (list ?? [])
+            .map((e) => e.replace(/[\r\n]+/g, '').trim().toLowerCase())
+            .filter((e) => EMAIL_RE.test(e))
+        )
+      );
+    const cleanCc = sanitizeEmails(req.cc);
+    const cleanBcc = sanitizeEmails(req.bcc);
     const providerResult = await adapter.sendMessage(creds, {
       accessToken: creds.accessToken ?? '',
       fromEmail: senderEmail ?? undefined,
       senderEmail: senderEmail ?? undefined,
       to: req.recipientAddress.trim(),
+      ...(cleanCc.length ? { cc: cleanCc } : {}),
+      ...(cleanBcc.length ? { bcc: cleanBcc } : {}),
       subject: req.subject?.trim() || 'Follow-up',
       bodyText: req.bodyText,
       bodyHtml: req.bodyHtml,

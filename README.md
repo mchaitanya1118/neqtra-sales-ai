@@ -76,17 +76,17 @@ npm run test
 ## Engineering & Handover Documentation Index
 
 ### Claude Code Handover Suite (Root)
-- **[CLAUDE_HANDOVER.md](CLAUDE_HANDOVER.md)** — Executive summary, changed files inventory, acceptance matrix & next phase engineering tasks
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — System boundaries, auth/API-key security, multi-tenancy, SSE & MCP architecture
-- **[DESIGN_SYSTEM.md](DESIGN_SYSTEM.md)** — Tokens, typography (`DM Sans`, `Gloock`, `Inter`, `Newsreader`, `JetBrains Mono`), palettes & UI primitives
-- **[REFERENCE_AUDIT.md](REFERENCE_AUDIT.md)** — Observed reference inventory (`www.underfive.ai`, `app.underfive.ai`, `docs.underfive.ai`) & inaccessible areas
-- **[REFERENCE_FIDELITY_REPORT.md](REFERENCE_FIDELITY_REPORT.md)** — Pixel/behavior parity comparison across desktop, tablet & mobile viewports
-- **[API_REFERENCE.md](API_REFERENCE.md)** — Internal (`/api/v1/*`), External (`/api/external/v1/*`) & MCP (`/api/mcp`) endpoint contracts
-- **[DATABASE.md](DATABASE.md)** — Multi-tenant Prisma models, workspace profile storage & migration notes
-- **[INTEGRATIONS.md](INTEGRATIONS.md)** — 23-provider integration catalog, credential storage & honest configuration states
-- **[TESTING.md](TESTING.md)** — Vitest/Supertest suite (`8/8` files, `39/39` tests), build/typecheck & browser QA results
-- **[DEPLOYMENT.md](DEPLOYMENT.md)** — Production build, Postgres/Redis requirements & required environment variable reference
-- **[KNOWN_ISSUES.md](KNOWN_ISSUES.md)** — Documented defects, external provider blockers & unverified runtime edges
+- **[CLAUDE_HANDOVER.md](docs/reports/CLAUDE_HANDOVER.md)** — Executive summary, changed files inventory, acceptance matrix & next phase engineering tasks
+- **[ARCHITECTURE.md](docs/reports/ARCHITECTURE.md)** — System boundaries, auth/API-key security, multi-tenancy, SSE & MCP architecture
+- **[DESIGN_SYSTEM.md](docs/reports/DESIGN_SYSTEM.md)** — Tokens, typography (`DM Sans`, `Gloock`, `Inter`, `Newsreader`, `JetBrains Mono`), palettes & UI primitives
+- **[REFERENCE_AUDIT.md](docs/reports/REFERENCE_AUDIT.md)** — Observed reference inventory (`www.underfive.ai`, `app.underfive.ai`, `docs.underfive.ai`) & inaccessible areas
+- **[REFERENCE_FIDELITY_REPORT.md](docs/reports/REFERENCE_FIDELITY_REPORT.md)** — Pixel/behavior parity comparison across desktop, tablet & mobile viewports
+- **[API_REFERENCE.md](docs/reports/API_REFERENCE.md)** — Internal (`/api/v1/*`), External (`/api/external/v1/*`) & MCP (`/api/mcp`) endpoint contracts
+- **[DATABASE.md](docs/reports/DATABASE.md)** — Multi-tenant Prisma models, workspace profile storage & migration notes
+- **[INTEGRATIONS.md](docs/reports/INTEGRATIONS.md)** — 23-provider integration catalog, credential storage & honest configuration states
+- **[TESTING.md](docs/reports/TESTING.md)** — Vitest/Supertest suite (`8/8` files, `39/39` tests), build/typecheck & browser QA results
+- **[DEPLOYMENT.md](docs/reports/DEPLOYMENT.md)** — Production build, Postgres/Redis requirements & required environment variable reference
+- **[KNOWN_ISSUES.md](docs/reports/KNOWN_ISSUES.md)** — Documented defects, external provider blockers & unverified runtime edges
 
 ### Legacy & Stage Documentation (`docs/`)
-- **[Developer Guide](docs/developer-guide.md)** | **[Local Setup & Testing](docs/local-setup-and-testing.md)** | **[Architecture](docs/architecture.md)** | **[Database](docs/database.md)** | **[Roadmap](docs/roadmap.md)** | **[Development Status](DEVELOPMENT_STATUS.md)**
+- **[Developer Guide](docs/developer-guide.md)** | **[Local Setup & Testing](docs/local-setup-and-testing.md)** | **[Architecture](docs/architecture.md)** | **[Database](docs/database.md)** | **[Roadmap](docs/roadmap.md)** | **[Development Status](docs/reports/DEVELOPMENT_STATUS.md)**

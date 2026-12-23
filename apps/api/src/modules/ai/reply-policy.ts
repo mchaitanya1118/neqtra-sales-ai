@@ -19,6 +19,8 @@ export {
   statusAfterCustomerReply,
 } from '../messaging/conversation-rules.js';
 import { CLOSED_CONVERSATION_STATUSES, isConversationClosed, isHumanTakeover } from '../messaging/conversation-rules.js';
+import { notifySlackApprovalPending } from '../notifications/slack-alerts.js';
+import { resolveAgentForMessage, type AgentRoutingContext, type MatchedScope } from './agent-router.service.js';
 
 export type AgentPurpose = 'MANUAL_DRAFT' | 'AUTOMATIC_REPLY';
 
@@ -37,9 +39,17 @@ export async function selectExecutionAgent(input: {
   workspaceId: string;
   agentId?: string | null;
   purpose: AgentPurpose;
-}): Promise<{ agent: ExecutionAgent | null; executionMode: AgentExecutionMode }> {
+  routingContext?: AgentRoutingContext;
+}): Promise<{
+  agent: ExecutionAgent | null;
+  executionMode: AgentExecutionMode;
+  matchedScope: MatchedScope;
+  matchedRule: string | null;
+}> {
   const scope = { organizationId: input.organizationId, workspaceId: input.workspaceId, deletedAt: null };
   let agent: ExecutionAgent | null;
+  let matchedScope: MatchedScope = 'NONE';
+  let matchedRule: string | null = null;
 
   if (input.agentId) {
     agent = await prisma.aIAgent.findFirst({ where: { ...scope, id: input.agentId }, include: agentInclude });
@@ -51,14 +61,17 @@ export async function selectExecutionAgent(input: {
         `This agent is ${agent.status}. Only ACTIVE or TESTING agents can handle conversations.`
       );
     }
+    matchedScope = 'EXPLICIT';
+    matchedRule = `explicit:${agent.id}`;
   } else {
-    const newest = (status: 'ACTIVE' | 'TESTING') =>
-      prisma.aIAgent.findFirst({
-        where: { ...scope, status },
-        include: agentInclude,
-        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
-      });
-    agent = (await newest('ACTIVE')) ?? (await newest('TESTING'));
+    const candidates = await prisma.aIAgent.findMany({
+      where: { ...scope, status: { in: ['ACTIVE', 'TESTING'] } },
+      include: agentInclude,
+    });
+    const routed = resolveAgentForMessage(candidates, input.routingContext);
+    agent = routed.agent;
+    matchedScope = routed.matchedScope;
+    matchedRule = routed.matchedRule;
   }
 
   const configured = agent?.executionMode ?? 'APPROVAL_REQUIRED';
@@ -66,7 +79,7 @@ export async function selectExecutionAgent(input: {
     input.purpose === 'AUTOMATIC_REPLY' && agent?.status === 'TESTING' && configured === 'AUTONOMOUS'
       ? 'APPROVAL_REQUIRED'
       : configured;
-  return { agent, executionMode };
+  return { agent, executionMode, matchedScope, matchedRule };
 }
 
 /**
@@ -80,7 +93,7 @@ export async function queueReplyForApproval(input: {
   agentId: string | null;
   proposedReply: string;
 }): Promise<{ approvalRequest: Prisma.ApprovalRequestGetPayload<object> | null; blocked?: 'HUMAN_TAKEOVER' | 'CONVERSATION_CLOSED' }> {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const moved = await tx.conversation.updateMany({
       where: {
         id: input.conversationId,
@@ -108,6 +121,16 @@ export async function queueReplyForApproval(input: {
     });
     return { approvalRequest };
   });
+  if (result.approvalRequest) {
+    void notifySlackApprovalPending({
+      organizationId: input.organizationId,
+      workspaceId: input.workspaceId,
+      conversationId: input.conversationId,
+      approvalId: result.approvalRequest.id,
+      proposedReply: input.proposedReply,
+    });
+  }
+  return result;
 }
 
 export type GuardedDeliveryOutcome =

@@ -286,13 +286,24 @@ async function upsertLogicalMessage(
   extra: { failure?: Record<string, unknown> } = {}
 ): Promise<string | null> {
   if (!d.conversationId) return null;
+  const rawMeta = meta(d);
+  const ccList = Array.isArray(rawMeta.cc) ? (rawMeta.cc as string[]).filter((e) => typeof e === 'string' && e.trim()) : [];
+  const bccList = Array.isArray(rawMeta.bcc) ? (rawMeta.bcc as string[]).filter((e) => typeof e === 'string' && e.trim()) : [];
+  const recipientMeta: Record<string, unknown> = {
+    ...(ccList.length ? { cc: ccList } : {}),
+    ...(bccList.length ? { bcc: bccList } : {}),
+  };
   const common = {
     // Replicas on a pre-G10 client cannot read UNKNOWN; until the flag says all are upgraded it is
     // stored as FAILED with failureCode PROVIDER_OUTCOME_UNKNOWN.
     deliveryStatus: status === 'UNKNOWN' && !outboxEnabled() ? ('FAILED' as const) : status,
     providerName: d.providerName ?? d.channel,
     externalMessageId: d.providerMessageId ?? null,
-    ...(extra.failure ? { metadata: extra.failure as Prisma.InputJsonValue } : status === 'SENT' ? { metadata: {} } : {}),
+    ...(extra.failure
+      ? { metadata: { ...recipientMeta, ...extra.failure } as Prisma.InputJsonValue }
+      : status === 'SENT'
+        ? { metadata: recipientMeta as Prisma.InputJsonValue }
+        : {}),
   };
   if (d.messageId) {
     await tx.message.update({ where: { id: d.messageId }, data: common });
@@ -467,12 +478,17 @@ export async function processDelivery(id: string, workerId = `${WORKER_NAME}:${c
   // 2. Provider call. The reserve alone does not authorize it: every guard is re-read (no lock held)
   // right before the provider is called, so a close, opt-out, takeover or withdrawal that committed
   // since the reserve cancels the send. Only what commits after this check can no longer stop it.
+  const outMeta = meta(d);
+  const cc = Array.isArray(outMeta.cc) ? (outMeta.cc as string[]) : undefined;
+  const bcc = Array.isArray(outMeta.bcc) ? (outMeta.bcc as string[]) : undefined;
   const dispatch = await getChannelAdapter(d.channel).sendMessage({
     beforeDispatch: () => checkGuards(prisma, d),
     organizationId: d.organizationId,
     workspaceId: d.workspaceId,
     channel: d.channel,
     recipientAddress: d.recipientAddress,
+    ...(cc?.length ? { cc } : {}),
+    ...(bcc?.length ? { bcc } : {}),
     subject: d.subject ?? undefined,
     bodyText: d.bodyText,
     bodyHtml: d.bodyHtml ?? undefined,

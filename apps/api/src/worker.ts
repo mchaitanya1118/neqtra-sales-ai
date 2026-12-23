@@ -4,6 +4,9 @@ import { realtimeBus } from './lib/realtime.js';
 import { registerDistributedRateLimiter } from './lib/redis-rate-limit.js';
 import { createBullMQWorkers, runWorkerRecoveryTick } from './workers/scheduler.js';
 import { closeBullMQQueues } from './workers/queues.js';
+import { captureError, flushSentry, initSentry } from './lib/sentry.js';
+
+initSentry('worker');
 
 const workerId = process.env.WORKER_ID || `worker-${process.pid}`;
 
@@ -24,6 +27,7 @@ async function main() {
     await closeBullMQQueues();
     await realtimeBus.shutdown();
     await closeRedisConnections();
+    await flushSentry();
     process.exit(0);
   };
 
@@ -33,5 +37,6 @@ async function main() {
 
 void main().catch((err) => {
   logger.error({ err }, 'Fatal standalone worker startup error');
-  process.exit(1);
+  captureError(err, { kind: 'workerStartup' });
+  void flushSentry().finally(() => process.exit(1));
 });

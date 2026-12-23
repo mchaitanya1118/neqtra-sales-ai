@@ -122,7 +122,7 @@ export async function autoReplyTo(email: IngestedEmail): Promise<AutoReplyOutcom
     return 'skipped';
   }
 
-  const { conversation, agent, safety, generated } = await composeReply({
+  const { conversation, agent, classification, safety, generated } = await composeReply({
     organizationId,
     conversationId,
     userId: null,
@@ -143,6 +143,28 @@ export async function autoReplyTo(email: IngestedEmail): Promise<AutoReplyOutcom
   const withinLimits =
     (await autoRepliesToday({ workspaceId })) <
     (agent?.policies[0]?.maxAutonomousPerDay ?? DEFAULT_MAX_PER_WORKSPACE_PER_DAY);
+
+  // Honor per-agent stop-addresses/domains & per-category approval rules from the 6-step Wizard
+  const agentEsc = (agent?.configuration?.escalationRules ?? null) as {
+    stopAddresses?: string[];
+  } | null;
+  const senderEmail = conversation.contact.email.toLowerCase();
+  const stoppedByDomain = Boolean(
+    agentEsc?.stopAddresses?.some((rule) => {
+      const clean = rule.trim().toLowerCase().replace(/^@/, '');
+      return clean && (senderEmail === clean || senderEmail.endsWith(`@${clean}`));
+    })
+  );
+  if (stoppedByDomain) return 'skipped';
+
+  const agentApprovals = (agent?.configuration?.approvalSettings ?? null) as {
+    approveEverything?: boolean;
+    categories?: Record<string, 'auto_send' | 'needs_approval'>;
+  } | null;
+  const intentKey = classification.intent.toUpperCase();
+  const categoryMode = agentApprovals?.categories?.[intentKey];
+  const blockedByWizardApproval =
+    agentApprovals?.approveEverything === true || categoryMode === 'needs_approval';
 
   // Words chosen in Settings that always need a person, whatever the agent is allowed to do
   const holdWords = (companyProfile as { escalationRules?: { keywords?: string } } | null)
@@ -165,6 +187,7 @@ export async function autoReplyTo(email: IngestedEmail): Promise<AutoReplyOutcom
     agent?.executionMode === 'AUTONOMOUS' &&
     safety.safeToAutoSend &&
     !held &&
+    !blockedByWizardApproval &&
     withinLimits &&
     (!proposal || (await mayBookUnattended(workspaceId)));
   if (maySend && proposal) {

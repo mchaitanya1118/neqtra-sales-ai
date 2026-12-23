@@ -9,6 +9,7 @@ import { env } from './config/env.js';
 import { openApiSpec } from './lib/openapi.js';
 import { getRedisHealth } from './lib/redis.js';
 import { errorHandler } from './middleware/error-handler.js';
+import { httpRateLimit, keyByApiKeyOrIp } from './middleware/http-rate-limit.js';
 import { authRouter } from './modules/auth/auth.routes.js';
 import { organizationsRouter } from './modules/organizations/organizations.routes.js';
 import { workspacesRouter } from './modules/workspaces/workspaces.routes.js';
@@ -78,6 +79,32 @@ export function createApp() {
         standardHeaders: true,
         legacyHeaders: false,
         skip: (req) => req.method === 'GET' && (req.path === '/me' || req.path === '/runtime'),
+      })
+    );
+
+    const minute = 60 * 1000;
+    // External REST API and MCP: counted per API key, so one noisy client cannot starve others.
+    app.use(
+      '/api/external/v1',
+      httpRateLimit({ name: 'external', max: env.RATE_LIMIT_EXTERNAL_PER_MIN, windowMs: minute, keyBy: keyByApiKeyOrIp })
+    );
+    app.use(
+      '/api/mcp',
+      httpRateLimit({ name: 'mcp', max: env.RATE_LIMIT_EXTERNAL_PER_MIN, windowMs: minute, keyBy: keyByApiKeyOrIp })
+    );
+    // Public webhooks: counted per sender IP.
+    app.use(
+      ['/api/v1/integrations/inbound', '/api/v1/billing/webhooks'],
+      httpRateLimit({ name: 'webhooks', max: env.RATE_LIMIT_WEBHOOKS_PER_MIN, windowMs: minute })
+    );
+    // Everything else under /api/v1, generous so normal app use never hits it.
+    app.use(
+      '/api/v1',
+      httpRateLimit({
+        name: 'app',
+        max: env.RATE_LIMIT_APP_PER_MIN,
+        windowMs: minute,
+        skip: (req) => req.path === '/health' || req.path.startsWith('/events'),
       })
     );
   }

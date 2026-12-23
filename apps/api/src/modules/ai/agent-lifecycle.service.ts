@@ -1,5 +1,6 @@
 import { prisma, type Prisma } from '@neqtra/database';
-import { detectEscalationKeyword, rankKnowledgeChunks } from '@neqtra/ai-engine';
+import { detectEscalationKeyword } from '@neqtra/ai-engine';
+import { searchKnowledge } from '../knowledge/knowledge-search.service.js';
 import {
   executeMeteredAICall,
   getAIEngine,
@@ -239,6 +240,12 @@ export async function processIncomingMessageLifecycle(input: ProcessIncomingInpu
       workspaceId: input.workspaceId,
       agentId: input.agentId,
       purpose: 'AUTOMATIC_REPLY',
+      routingContext: {
+        channel,
+        subject: input.subject ?? conversation.subject,
+        bodyText: input.bodyText,
+        fromEmail: normalizedEmail,
+      },
     }),
     prisma.workspace.findUnique({
       where: { id: input.workspaceId },
@@ -247,25 +254,12 @@ export async function processIncomingMessageLifecycle(input: ProcessIncomingInpu
   ]);
 
   // 4. Budget, Atomic Credit Reservation & AI Classification/Scoring/Drafting
-  const chunks = await prisma.knowledgeChunk.findMany({
-    where: {
-      organizationId: input.organizationId,
-      document: { workspaceId: input.workspaceId, status: 'READY' },
-    },
-    include: { document: { select: { id: true, title: true } } },
-    take: 120,
+  const citations = await searchKnowledge({
+    organizationId: input.organizationId,
+    workspaceId: input.workspaceId,
+    query: input.bodyText,
+    topK: 4,
   });
-  const citations = rankKnowledgeChunks(
-    input.bodyText,
-    chunks.map((c) => ({
-      documentId: c.document.id,
-      documentTitle: c.document.title,
-      chunkIndex: c.chunkIndex,
-      content: c.content,
-      embedding: Array.isArray(c.embeddingJson) ? (c.embeddingJson as number[]) : null,
-    })),
-    4
-  );
 
   const engine = getAIEngine();
   const { result: clsResult, creditsAlreadyReserved } = await executeMeteredAICall(
